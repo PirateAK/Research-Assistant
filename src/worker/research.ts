@@ -8,6 +8,8 @@ export type BlockSeed = {
   heading: string
   /** A photo that belongs with the block, for image searches. */
   imageUrl?: string
+  /** Other copies of that photo, tried in turn. */
+  fallbackUrls?: string[]
   items: {
     title: string
     url: string
@@ -80,6 +82,7 @@ export function blocksFromMedia(items: MediaItem[]): BlockSeed[] {
     url: item.pageUrl,
     heading: item.title.slice(0, 300),
     imageUrl: item.imageUrl,
+    fallbackUrls: item.fallbackUrls,
     items: [
       {
         title: item.title.slice(0, 300),

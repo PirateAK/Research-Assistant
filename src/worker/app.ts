@@ -233,56 +233,93 @@ async function attachPhotos(
   owner: string,
   seeds: BlockSeed[],
   ids: string[],
-): Promise<void> {
-  if (!env.FILES) return
+): Promise<Set<string>> {
+  const saved = new Set<string>()
+  if (!env.FILES) return saved
+  const files = env.FILES
+
+  async function keep(
+    blockId: string,
+    seed: BlockSeed,
+    url: string,
+  ): Promise<boolean> {
+    try {
+      const response = await fetch(url, {
+        // Some hosts, Wikimedia among them, refuse a request with no browser name.
+        headers: {
+          'user-agent': BROWSER_HEADERS['user-agent'],
+          accept: 'image/avif,image/webp,image/png,image/*;q=0.8',
+        },
+        signal: AbortSignal.timeout(9000),
+      })
+      if (!response.ok) return false
+      const type = (response.headers.get('content-type') ?? '')
+        .split(';')[0]!
+        .trim()
+        .toLowerCase()
+      if (!type.startsWith('image/')) return false
+      if (Number(response.headers.get('content-length') ?? '0') > 6_000_000)
+        return false
+      const bytes = await response.arrayBuffer()
+      if (bytes.byteLength > 6_000_000) return false
+      const imageId = crypto.randomUUID()
+      await files.put(`block-image/${imageId}`, bytes, {
+        httpMetadata: { contentType: type },
+      })
+      await db.batch([
+        db
+          .prepare(
+            `INSERT INTO block_images (id, block_id, owner_sub, source_url, source_name, alt, content_type, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .bind(
+            imageId,
+            blockId,
+            owner,
+            seed.url,
+            seed.sourceName,
+            seed.heading.slice(0, 200),
+            type,
+            Date.now(),
+          ),
+        db
+          .prepare('UPDATE blocks SET image_id = ? WHERE id = ? AND owner_sub = ?')
+          .bind(imageId, blockId, owner),
+      ])
+      saved.add(blockId)
+      return true
+    } catch {
+      return false
+    }
+  }
+
   await Promise.allSettled(
     seeds.slice(0, 12).map(async (seed, index) => {
       const blockId = ids[index]
-      if (!blockId || !seed.imageUrl) return
+      if (!blockId) return
+      const copies = [seed.imageUrl, ...(seed.fallbackUrls ?? [])].filter(
+        (url): url is string => Boolean(url),
+      )
+      for (const url of copies) {
+        if (await keep(blockId, seed, url)) return
+      }
+      // Last try: a photo from the result's own page.
       try {
-        const response = await fetch(seed.imageUrl, {
-          headers: { accept: 'image/avif,image/webp,image/png,image/*;q=0.8' },
-          signal: AbortSignal.timeout(9000),
+        const response = await fetch(seed.url, {
+          headers: BROWSER_HEADERS,
+          signal: AbortSignal.timeout(8000),
         })
         if (!response.ok) return
-        const type = (response.headers.get('content-type') ?? '')
-          .split(';')[0]!
-          .trim()
-          .toLowerCase()
-        if (!type.startsWith('image/')) return
-        if (Number(response.headers.get('content-length') ?? '0') > 6_000_000)
-          return
-        const bytes = await response.arrayBuffer()
-        if (bytes.byteLength > 6_000_000) return
-        const imageId = crypto.randomUUID()
-        await env.FILES!.put(`block-image/${imageId}`, bytes, {
-          httpMetadata: { contentType: type },
-        })
-        await db.batch([
-          db
-            .prepare(
-              `INSERT INTO block_images (id, block_id, owner_sub, source_url, source_name, alt, content_type, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-            )
-            .bind(
-              imageId,
-              blockId,
-              owner,
-              seed.url,
-              seed.sourceName,
-              seed.heading.slice(0, 200),
-              type,
-              Date.now(),
-            ),
-          db
-            .prepare('UPDATE blocks SET image_id = ? WHERE id = ? AND owner_sub = ?')
-            .bind(imageId, blockId, owner),
-        ])
+        const html = (await response.text()).slice(0, 300_000)
+        for (const image of imagesFromHtml(html, response.url || seed.url, 3)) {
+          if (await keep(blockId, seed, image.url)) return
+        }
       } catch {
-        // A photo that fails to load only leaves its block without a picture.
+        // No page photo either.
       }
     }),
   )
+  return saved
 }
 
 async function loadSearch(
@@ -489,8 +526,10 @@ export function createApp(
         })
         seeds = blocksFromResults(filterResults(results, fields))
       } else {
+        // Ask for more photos than needed: some results have lost their file.
+        const wanted = kind === 'images' ? Math.min(20, fields.count * 2) : fields.count
         seeds = filterSeeds(
-          blocksFromMedia(await searchMedia(kind, query, fields.count)),
+          blocksFromMedia(await searchMedia(kind, query, wanted)),
           fields,
         )
       }
@@ -508,8 +547,38 @@ export function createApp(
       )
       .bind(id, owner, fields.text.slice(0, 120), JSON.stringify(fields), now, now)
       .run()
+    // A photo search saves at most twelve pictures, so it keeps twelve results.
+    if (kind === 'images') seeds = seeds.slice(0, 12)
     const blockIds = await insertBlocks(db, owner, id, seeds, query, now)
-    if (kind === 'images') await attachPhotos(c.env, db, owner, seeds, blockIds)
+    let kept = seeds.length
+    if (kind === 'images') {
+      const saved = await attachPhotos(c.env, db, owner, seeds, blockIds)
+      // Keep the asked number of blocks that have a picture, and drop the rest.
+      const withPhoto = blockIds.filter((blockId) => saved.has(blockId))
+      const keep = new Set(withPhoto.slice(0, fields.count))
+      const drop = blockIds.filter((blockId) => !keep.has(blockId))
+      if (drop.length) {
+        const marks = drop.map(() => '?').join(', ')
+        const images = await db
+          .prepare(`SELECT id FROM block_images WHERE block_id IN (${marks})`)
+          .bind(...drop)
+          .all<{ id: string }>()
+        if (c.env.FILES && images.results.length)
+          await c.env.FILES.delete(
+            images.results.map((row) => `block-image/${row.id}`),
+          ).catch(() => undefined)
+        await db.batch([
+          db.prepare(`DELETE FROM block_images WHERE block_id IN (${marks})`).bind(...drop),
+          db
+            .prepare(`DELETE FROM block_items WHERE block_id IN (${marks}) AND owner_sub = ?`)
+            .bind(...drop, owner),
+          db
+            .prepare(`DELETE FROM blocks WHERE id IN (${marks}) AND owner_sub = ?`)
+            .bind(...drop, owner),
+        ])
+        kept = keep.size
+      }
+    }
     const search = await loadSearch(db, owner, id)
     const noun =
       kind === 'images'
@@ -523,8 +592,8 @@ export function createApp(
     return c.json(
       {
         search,
-        message: seeds.length
-          ? `Found ${seeds.length} ${seeds.length === 1 ? noun : plural}.`
+        message: kept
+          ? `Found ${kept} ${kept === 1 ? noun : plural}.`
           : kind === 'web'
             ? 'No results matched your text and keywords. Try wider fields.'
             : `No ${plural} found. Try other words.`,

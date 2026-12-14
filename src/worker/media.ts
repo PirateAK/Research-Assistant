@@ -9,6 +9,8 @@ export type MediaItem = {
   snippet: string
   sourceName: string
   imageUrl?: string
+  /** Other copies of the same picture to try when the first one fails. */
+  fallbackUrls?: string[]
 }
 
 type Json = unknown
@@ -47,6 +49,7 @@ export function parseOpenverse(json: Json, limit = 20): MediaItem[] {
     const creator = clean(row.creator, 120)
     const licence = clean(row.license, 40).toUpperCase()
     const source = clean(row.source, 80)
+    const thumbnail = clean(row.thumbnail, 2000)
     items.push({
       title: clean(row.title, 300) || creator || 'Photo',
       pageUrl: page,
@@ -60,6 +63,9 @@ export function parseOpenverse(json: Json, limit = 20): MediaItem[] {
         .join(' · '),
       sourceName: hostOf(page),
       imageUrl: image,
+      // Openverse serves its own small copy, which always loads.
+      fallbackUrls:
+        web(thumbnail) && thumbnail !== image ? [thumbnail] : undefined,
     })
     if (items.length >= limit) break
   }

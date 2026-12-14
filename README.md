@@ -102,7 +102,10 @@ from `MAIL_FROM`. No search, block or report is shared by that email.
 
 The last three are free and need no key. Each photo, film or place becomes one
 block. An image block keeps its photo, so the report shows it with the source
-under it. The report says "Find: images" (or videos, maps).
+under it. If a photo has gone from its site, the app tries the Openverse copy
+and then the page's own photo. A result with no picture at all is dropped, so
+every image block shows a picture. The report says "Find: images" (or videos,
+maps).
 
 ## Photos in a block
 
