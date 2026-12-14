@@ -2,7 +2,7 @@ import { isSameOriginRequest } from '@freebuff/auth'
 import type { FreebuffUser } from '@freebuff/auth'
 import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
-import type { Block, Report, Search, SearchFields, Session } from '../shared/types'
+import type { Block, BlockImage, Report, Search, SearchFields, Session } from '../shared/types'
 import { emptySearchFields } from '../shared/types'
 import {
   appOrigin,
@@ -14,15 +14,18 @@ import {
 import {
   ensureSchema,
   mapBlock,
+  mapImage,
   mapItem,
   mapSummary,
   parseFields,
   type BlockRow,
+  type ImageRow,
   type ItemRow,
   type ReportRow,
   type SearchRow,
   type SummaryRow,
 } from './db'
+import { imagesFromHtml, titleFromHtml } from './page'
 import { ProviderError, realProviders, type Providers, type WebResult } from './providers'
 import {
   blocksFromResults,
@@ -50,6 +53,13 @@ const MAX = {
   documentText: 20_000,
   note: 2000,
   heading: 300,
+}
+
+/** Some pages and image hosts only answer a normal browser. */
+const BROWSER_HEADERS = {
+  'user-agent':
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36 SearchBlocks/1.0',
+  accept: 'text/html,application/xhtml+xml',
 }
 
 const readString = (value: unknown, max: number): string =>
@@ -233,6 +243,17 @@ async function loadSearch(
     )
     .bind(id, owner)
     .all<ItemRow>()
+  const images = await db
+    .prepare(
+      `SELECT block_images.* FROM block_images
+       JOIN blocks ON blocks.id = block_images.block_id
+       WHERE blocks.search_id = ? AND block_images.owner_sub = ?`,
+    )
+    .bind(id, owner)
+    .all<ImageRow>()
+  const imageByBlock = new Map(
+    images.results.map((row) => [row.block_id, mapImage(row)]),
+  )
   return {
     id: row.id,
     name: row.name,
@@ -246,6 +267,7 @@ async function loadSearch(
         items.results
           .filter((item) => item.block_id === block.id)
           .map(mapItem),
+        imageByBlock.get(block.id) ?? null,
       ),
     ),
   }
@@ -267,7 +289,17 @@ async function loadBlock(
     )
     .bind(id, owner)
     .all<ItemRow>()
-  return mapBlock(row, items.results.map(mapItem))
+  const image = await db
+    .prepare(
+      'SELECT * FROM block_images WHERE block_id = ? AND owner_sub = ? ORDER BY created_at DESC LIMIT 1',
+    )
+    .bind(id, owner)
+    .first<ImageRow>()
+  return mapBlock(
+    row,
+    items.results.map(mapItem),
+    image ? mapImage(image) : null,
+  )
 }
 
 export function createApp(
@@ -602,6 +634,216 @@ export function createApp(
       c.req.param('id'),
     )
     return c.json({ block })
+  })
+
+  // Photos offered by one source page, for the picker under a block.
+  app.get('/api/pages/images', async (c) => {
+    const raw = c.req.query('url') ?? ''
+    let target: URL
+    try {
+      target = new URL(raw)
+    } catch {
+      return c.json({ error: 'That page address is not valid.' }, 400)
+    }
+    if (!/^https?:$/.test(target.protocol))
+      return c.json({ error: 'Use an http or https page.' }, 400)
+    try {
+      const response = await fetch(target.toString(), {
+        redirect: 'follow',
+        headers: BROWSER_HEADERS,
+        signal: AbortSignal.timeout(8000),
+      })
+      const type = response.headers.get('content-type') ?? ''
+      if (!response.ok)
+        return c.json(
+          {
+            error: `That page did not open (${response.status}). You can paste an image link instead.`,
+          },
+          502,
+        )
+      if (!type.includes('text/html'))
+        return c.json(
+          { error: 'That link is not a web page. You can paste an image link instead.' },
+          415,
+        )
+      const html = (await response.text()).slice(0, 400_000)
+      const pageUrl = response.url || target.toString()
+      return c.json({
+        pageUrl,
+        title: titleFromHtml(html),
+        images: imagesFromHtml(html, pageUrl),
+      })
+    } catch {
+      return c.json(
+        { error: 'That page did not answer. You can paste an image link instead.' },
+        502,
+      )
+    }
+  })
+
+  // Keep one chosen photo with a block. The copy is saved, so the PDF keeps it.
+  app.put('/api/blocks/:id/image', async (c) => {
+    const owner = c.get('user').sub
+    const db = c.get('db')
+    const blockId = c.req.param('id')
+    const block = await db
+      .prepare(
+        'SELECT id, url, source_name FROM blocks WHERE id = ? AND owner_sub = ?',
+      )
+      .bind(blockId, owner)
+      .first<{ id: string; url: string; source_name: string }>()
+    if (!block) return c.json({ error: 'Block not found.' }, 404)
+    if (!c.env.FILES)
+      return c.json({ error: 'Image storage is not set up on this site.' }, 503)
+    const body = (await c.req.json().catch(() => null)) as {
+      url?: unknown
+      alt?: unknown
+    } | null
+    let target: URL
+    try {
+      target = new URL(readString(body?.url, 2000))
+    } catch {
+      return c.json({ error: 'That image address is not valid.' }, 400)
+    }
+    if (!/^https?:$/.test(target.protocol))
+      return c.json({ error: 'Use an http or https image.' }, 400)
+    let bytes: ArrayBuffer
+    let type = ''
+    try {
+      const response = await fetch(target.toString(), {
+        redirect: 'follow',
+        headers: {
+          ...BROWSER_HEADERS,
+          accept: 'image/avif,image/webp,image/png,image/*;q=0.8',
+          referer: block.url,
+        },
+        signal: AbortSignal.timeout(12_000),
+      })
+      type = (response.headers.get('content-type') ?? '')
+        .split(';')[0]!
+        .trim()
+        .toLowerCase()
+      if (!response.ok)
+        return c.json(
+          { error: `That image did not load (${response.status}). Try another.` },
+          502,
+        )
+      if (!type.startsWith('image/'))
+        return c.json({ error: 'That link is not an image. Try another.' }, 415)
+      if (Number(response.headers.get('content-length') ?? '0') > 6_000_000)
+        return c.json(
+          { error: 'That image is larger than 6 MB. Pick a smaller one.' },
+          413,
+        )
+      bytes = await response.arrayBuffer()
+    } catch {
+      return c.json({ error: 'That image did not answer. Try another.' }, 502)
+    }
+    if (bytes.byteLength > 6_000_000)
+      return c.json(
+        { error: 'That image is larger than 6 MB. Pick a smaller one.' },
+        413,
+      )
+    const now = Date.now()
+    const id = crypto.randomUUID()
+    try {
+      await c.env.FILES.put(`block-image/${id}`, bytes, {
+        httpMetadata: { contentType: type },
+      })
+    } catch (error) {
+      console.error('image save failed', error)
+      return c.json({ error: 'The image could not be saved. Try again.' }, 500)
+    }
+    const previous = await db
+      .prepare('SELECT id FROM block_images WHERE block_id = ? AND owner_sub = ?')
+      .bind(blockId, owner)
+      .all<{ id: string }>()
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO block_images (id, block_id, owner_sub, source_url, source_name, alt, content_type, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          id,
+          blockId,
+          owner,
+          block.url,
+          block.source_name,
+          readString(body?.alt, 200),
+          type,
+          now,
+        ),
+      db
+        .prepare('UPDATE blocks SET image_id = ?, updated_at = ? WHERE id = ? AND owner_sub = ?')
+        .bind(id, now, blockId, owner),
+    ])
+    const older = previous.results.filter((row) => row.id !== id)
+    if (older.length) {
+      await c.env.FILES.delete(
+        older.map((row) => `block-image/${row.id}`),
+      ).catch(() => undefined)
+      await db
+        .prepare(
+          'DELETE FROM block_images WHERE block_id = ? AND owner_sub = ? AND id != ?',
+        )
+        .bind(blockId, owner, id)
+        .run()
+        .catch(() => undefined)
+    }
+    const updated = await loadBlock(db, owner, blockId)
+    return c.json({ block: updated })
+  })
+
+  app.delete('/api/blocks/:id/image', async (c) => {
+    const owner = c.get('user').sub
+    const db = c.get('db')
+    const blockId = c.req.param('id')
+    const found = await db
+      .prepare('SELECT id FROM blocks WHERE id = ? AND owner_sub = ?')
+      .bind(blockId, owner)
+      .first()
+    if (!found) return c.json({ error: 'Block not found.' }, 404)
+    const rows = await db
+      .prepare('SELECT id FROM block_images WHERE block_id = ? AND owner_sub = ?')
+      .bind(blockId, owner)
+      .all<{ id: string }>()
+    await db.batch([
+      db
+        .prepare('DELETE FROM block_images WHERE block_id = ? AND owner_sub = ?')
+        .bind(blockId, owner),
+      db
+        .prepare(
+          'UPDATE blocks SET image_id = NULL, updated_at = ? WHERE id = ? AND owner_sub = ?',
+        )
+        .bind(Date.now(), blockId, owner),
+    ])
+    if (c.env.FILES && rows.results.length)
+      await c.env.FILES.delete(
+        rows.results.map((row) => `block-image/${row.id}`),
+      ).catch(() => undefined)
+    const updated = await loadBlock(db, owner, blockId)
+    return c.json({ block: updated })
+  })
+
+  app.get('/api/images/:id', async (c) => {
+    const row = await c
+      .get('db')
+      .prepare(
+        'SELECT content_type FROM block_images WHERE id = ? AND owner_sub = ?',
+      )
+      .bind(c.req.param('id'), c.get('user').sub)
+      .first<{ content_type: string }>()
+    if (!row || !c.env.FILES)
+      return c.json({ error: 'Image not found.' }, 404)
+    const object = await c.env.FILES.get(`block-image/${c.req.param('id')}`)
+    if (!object) return c.json({ error: 'Image not found.' }, 404)
+    return new Response(object.body, {
+      headers: {
+        'content-type': row.content_type,
+        'cache-control': 'private, max-age=86400',
+      },
+    })
   })
 
   app.get('/api/reports', async (c) => {

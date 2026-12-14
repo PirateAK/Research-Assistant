@@ -15,9 +15,10 @@ const shortDate = (value: number) =>
 type PrintChoice = {
   dropOneStar: boolean
   picked: Record<string, boolean>
+  noImage: Record<string, boolean>
 }
 
-const emptyChoice: PrintChoice = { dropOneStar: false, picked: {} }
+const emptyChoice: PrintChoice = { dropOneStar: false, picked: {}, noImage: {} }
 const choiceKey = (reportId: string) => `search-blocks-print:${reportId}`
 
 function loadChoice(reportId: string): PrintChoice {
@@ -30,6 +31,10 @@ function loadChoice(reportId: string): PrintChoice {
       picked:
         value.picked && typeof value.picked === 'object'
           ? (value.picked as Record<string, boolean>)
+          : {},
+      noImage:
+        value.noImage && typeof value.noImage === 'object'
+          ? (value.noImage as Record<string, boolean>)
           : {},
     }
   } catch {
@@ -50,7 +55,7 @@ export function ReportView({ reportId }: { reportId: string }) {
   const [error, setError] = useState('')
   const [choice, setChoice] = useState<PrintChoice>(() => loadChoice(reportId))
   const [chooserOpen, setChooserOpen] = useState(false)
-  const { dropOneStar, picked } = choice
+  const { dropOneStar, picked, noImage } = choice
 
   useEffect(() => {
     let live = true
@@ -132,7 +137,7 @@ export function ReportView({ reportId }: { reportId: string }) {
               type="checkbox"
               checked={dropOneStar}
               onChange={(event) =>
-                setChoice({ dropOneStar: event.target.checked, picked: {} })
+                setChoice({ dropOneStar: event.target.checked, picked: {}, noImage })
               }
             />
             <span>Leave out 1-star blocks</span>
@@ -220,15 +225,35 @@ export function ReportView({ reportId }: { reportId: string }) {
                   <p className="stars" aria-label={`${block.stars} of 5 stars`}>
                     {starText(block.stars)}
                   </p>
-                  <button
-                    type="button"
-                    className="link tiny no-print"
-                    onClick={() =>
-                      setChoice({ ...choice, picked: { ...picked, [block.id]: false } })
-                    }
-                  >
-                    Leave out
-                  </button>
+                  <div className="block-tools no-print">
+                    {block.image && (
+                      <button
+                        type="button"
+                        className="link tiny"
+                        aria-pressed={Boolean(noImage[block.id])}
+                        onClick={() =>
+                          setChoice({
+                            ...choice,
+                            noImage: {
+                              ...noImage,
+                              [block.id]: !noImage[block.id],
+                            },
+                          })
+                        }
+                      >
+                        {noImage[block.id] ? 'Show image' : 'No image in PDF'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="link tiny"
+                      onClick={() =>
+                        setChoice({ ...choice, picked: { ...picked, [block.id]: false } })
+                      }
+                    >
+                      Leave out
+                    </button>
+                  </div>
                 </div>
                 <h2>
                   <a href={block.url} target="_blank" rel="noreferrer noopener">
@@ -238,6 +263,25 @@ export function ReportView({ reportId }: { reportId: string }) {
                 </h2>
                 <p className="source">{block.sourceName}</p>
                 {block.note && <p className="note">{block.note}</p>}
+                {block.image && !noImage[block.id] && (
+                  <figure className="report-image">
+                    <img
+                      src={`/api/images/${block.image.id}`}
+                      alt={block.image.alt || block.heading}
+                    />
+                    <figcaption>
+                      Photo:{" "}
+                      <a
+                        href={block.image.sourceUrl}
+                        target="_blank"
+                        rel="noreferrer noopener"
+                      >
+                        {block.image.sourceName}
+                      </a>{" "}
+                      · {block.url}
+                    </figcaption>
+                  </figure>
+                )}
                 <ul className="items">
                   {block.items.map((item) => (
                     <li key={item.id}>

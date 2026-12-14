@@ -2,6 +2,7 @@ import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { Miniflare } from 'miniflare'
 import { createApp } from '../src/worker/app'
 import { buildQuery } from '../src/worker/research'
+import { imagesFromHtml } from '../src/worker/page'
 import { emptySearchFields } from '../src/shared/types'
 import { currentUser, isOwner, type Env } from '../src/worker/auth'
 import type { Providers, WebResult } from '../src/worker/providers'
@@ -568,4 +569,32 @@ test('the server keys belong to the owner account only', async () => {
     owner: false,
     keys: { search: false },
   })
+})
+
+test('page photos come from the share image and the img tags', () => {
+  const html = `
+    <meta property="og:image" content="/share.jpg">
+    <img src="a.png" alt="A photo">
+    <img data-src="lazy/b.jpg">
+    <img src="logo.svg">
+    <img src="favicon.png">
+    <img src="/share.jpg">
+  `
+  const images = imagesFromHtml(html, 'https://site.example/post')
+  expect(images.map((image) => image.url)).toEqual([
+    'https://site.example/share.jpg',
+    'https://site.example/a.png',
+    'https://site.example/lazy/b.jpg',
+  ])
+  expect(images[1]!.alt).toBe('A photo')
+})
+
+test('the photo picker refuses a bad address and an unknown block', async () => {
+  const page = await call('/api/pages/images?url=not-a-url', 'alice')
+  expect(page.status).toBe(400)
+
+  const block = await call('/api/blocks/missing/image', 'alice', 'PUT', {
+    url: 'https://img.example/a.jpg',
+  })
+  expect(block.status).toBe(404)
 })

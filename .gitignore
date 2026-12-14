@@ -9,3 +9,6 @@ dist/
 .dev.vars
 !.env.example
 site.json
+
+# Review screenshots
+shot-*.png

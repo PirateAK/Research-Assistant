@@ -1,5 +1,6 @@
 import type {
   Block,
+  BlockImage,
   BlockItem,
   ItemStatus,
   SearchFields,
@@ -61,7 +62,21 @@ const schema = [
     content_type TEXT NOT NULL,
     created_at INTEGER NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS block_images (
+    id TEXT PRIMARY KEY,
+    block_id TEXT NOT NULL,
+    owner_sub TEXT NOT NULL,
+    source_url TEXT NOT NULL,
+    source_name TEXT NOT NULL,
+    alt TEXT NOT NULL DEFAULT '',
+    content_type TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS images_block ON block_images(block_id)`,
 ]
+
+// Tables made before a column existed need the column added once.
+const migrations = [`ALTER TABLE blocks ADD COLUMN image_id TEXT`]
 
 const ready = new WeakMap<D1Database, Promise<void>>()
 export function ensureSchema(db: D1Database): Promise<void> {
@@ -69,7 +84,12 @@ export function ensureSchema(db: D1Database): Promise<void> {
   if (!pending) {
     pending = db
       .batch(schema.map((sql) => db.prepare(sql)))
-      .then(() => undefined)
+      .then(async () => {
+        for (const sql of migrations) {
+          // A failed ALTER only means the column is already there.
+          await db.prepare(sql).run().catch(() => undefined)
+        }
+      })
       .catch((error) => {
         ready.delete(db)
         throw error
@@ -99,6 +119,7 @@ export type BlockRow = {
   stars: number
   note: string
   query: string
+  image_id?: string | null
   created_at: number
   updated_at: number
 }
@@ -133,6 +154,17 @@ export type SummaryRow = {
   rated_count: number
 }
 
+export type ImageRow = {
+  id: string
+  block_id: string
+  owner_sub: string
+  source_url: string
+  source_name: string
+  alt: string
+  content_type: string
+  created_at: number
+}
+
 export const mapItem = (row: ItemRow): BlockItem => ({
   id: row.id,
   title: row.title,
@@ -144,7 +176,18 @@ export const mapItem = (row: ItemRow): BlockItem => ({
     : 'current') as ItemStatus,
 })
 
-export const mapBlock = (row: BlockRow, items: BlockItem[]): Block => ({
+export const mapImage = (row: ImageRow): BlockImage => ({
+  id: row.id,
+  sourceName: row.source_name,
+  sourceUrl: row.source_url,
+  alt: row.alt,
+})
+
+export const mapBlock = (
+  row: BlockRow,
+  items: BlockItem[],
+  image: BlockImage | null = null,
+): Block => ({
   id: row.id,
   sourceName: row.source_name,
   url: row.url,
@@ -154,6 +197,7 @@ export const mapBlock = (row: BlockRow, items: BlockItem[]): Block => ({
   query: row.query,
   createdAt: row.created_at,
   updatedAt: row.updated_at,
+  image,
   items,
 })
 

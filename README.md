@@ -98,6 +98,15 @@ from `MAIL_FROM`. No search, block or report is shared by that email.
 for example "images of Auckland harbour". The results are web pages, not image
 files. A report made from such a search says "Find: images" (or videos, maps).
 
+## Photos in a block
+
+Each block can hold one photo from its source page. Press **Add photo** under
+the block. The app reads that page and lists its photos, with the share image
+first. Pick one, or paste an image link. The app saves its own copy, so the
+report keeps the photo when the page changes. The report prints the photo with
+"Photo: <site> · <page address>" under it. In the report, **No image in PDF**
+leaves the photo out of one block.
+
 ## Guides
 
 A guide joins the rated blocks of several searches into one PDF. Rate the

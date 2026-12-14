@@ -34,6 +34,14 @@ export type BlockItem = {
   status: ItemStatus
 }
 
+/** A photo kept with a block, with the page it came from. */
+export type BlockImage = {
+  id: string
+  sourceName: string
+  sourceUrl: string
+  alt: string
+}
+
 export type Block = {
   id: string
   /** The search this block came from, in a guide. */
@@ -46,6 +54,7 @@ export type Block = {
   query: string
   createdAt: number
   updatedAt: number
+  image: BlockImage | null
   items: BlockItem[]
 }
 

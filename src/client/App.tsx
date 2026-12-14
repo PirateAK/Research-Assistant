@@ -9,7 +9,7 @@ import type {
   Session,
 } from '../shared/types'
 import { emptySearchFields } from '../shared/types'
-import { jsonPatch, jsonPost, request } from './api'
+import { jsonPatch, jsonPost, jsonPut, request } from './api'
 import { readDocument, readImage, type UploadedImage } from './extract'
 import type { Settings } from './settings'
 
@@ -17,7 +17,7 @@ type Sort = 'stars' | 'newest' | 'unrated'
 
 const kindHint: Record<SearchKind, string> = {
   web: '',
-  images: 'Finds pages with images. The PDF shows links, not the image files.',
+  images: 'Finds pages with images. Pick one photo for each block.',
   videos: 'Finds pages with videos or clips.',
   maps: 'Finds map pages for a place.',
 }
@@ -79,6 +79,11 @@ export function Workspace({
   const [undo, setUndo] = useState<Block | null>(null)
   const [editing, setEditing] = useState<{ id: string; heading: string; note: string } | null>(null)
   const [image, setImage] = useState<UploadedImage | null>(null)
+  const [picker, setPicker] = useState<Block | null>(null)
+  const [candidates, setCandidates] = useState<{ url: string; alt: string }[]>([])
+  const [pickerBusy, setPickerBusy] = useState<'' | 'load' | 'save'>('')
+  const [pickerError, setPickerError] = useState('')
+  const [pasteUrl, setPasteUrl] = useState('')
   const undoTimer = useRef<number | null>(null)
 
   async function loadList() {
@@ -336,6 +341,76 @@ export function Workspace({
     }
   }
 
+  function replaceBlock(block: Block) {
+    setSearch((current) =>
+      current
+        ? {
+            ...current,
+            blocks: current.blocks.map((item) => (item.id === block.id ? block : item)),
+          }
+        : current,
+    )
+  }
+
+  async function openPicker(block: Block) {
+    setPicker(block)
+    setCandidates([])
+    setPasteUrl('')
+    setPickerError('')
+    setPickerBusy('load')
+    try {
+      const result = await request<{ images: { url: string; alt: string }[] }>(
+        `/api/pages/images?url=${encodeURIComponent(block.url)}`,
+      )
+      setCandidates(result.images)
+      if (!result.images.length)
+        setPickerError('No photos found on this page. Paste an image link instead.')
+    } catch (e) {
+      setPickerError(e instanceof Error ? e.message : 'Could not read that page.')
+    } finally {
+      setPickerBusy('')
+    }
+  }
+
+  async function saveImage(block: Block, url: string, alt = '') {
+    if (!/^https?:\/\//i.test(url)) {
+      setPickerError('Use a full image link that starts with http.')
+      return
+    }
+    setPickerBusy('save')
+    setPickerError('')
+    try {
+      const result = await request<{ block: Block }>(
+        `/api/blocks/${block.id}/image`,
+        jsonPut({ url, alt }),
+      )
+      replaceBlock(result.block)
+      setPicker(null)
+      setNotice('Photo saved for this block.')
+    } catch (e) {
+      setPickerError(e instanceof Error ? e.message : 'Could not save that image.')
+    } finally {
+      setPickerBusy('')
+    }
+  }
+
+  async function removeImage(block: Block) {
+    setPickerBusy('save')
+    setPickerError('')
+    try {
+      const result = await request<{ block: Block }>(`/api/blocks/${block.id}/image`, {
+        method: 'DELETE',
+      })
+      replaceBlock(result.block)
+      setPicker(null)
+      setNotice('Photo removed.')
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not remove that photo.')
+    } finally {
+      setPickerBusy('')
+    }
+  }
+
   async function buildReport() {
     if (!search || busy) return
     setBusy('report')
@@ -422,9 +497,13 @@ export function Workspace({
   }
 
   const visible = sortBlocks(search?.blocks ?? [], sort)
-  const pages = Math.max(1, Math.ceil(visible.length / pageSize))
+  // A photo makes a block taller, so show one fewer block on a page.
+  const perPage = visible.some((block) => block.image)
+    ? Math.max(1, pageSize - 1)
+    : pageSize
+  const pages = Math.max(1, Math.ceil(visible.length / perPage))
   const current = Math.min(page, pages)
-  const shown = visible.slice((current - 1) * pageSize, current * pageSize)
+  const shown = visible.slice((current - 1) * perPage, current * perPage)
 
   return (
     <main className="app">
@@ -759,7 +838,7 @@ export function Workspace({
             </div>
           </div>
 
-          {visible.length > pageSize && (
+          {visible.length > perPage && (
             <div className="pager">
               <button
                 type="button"
@@ -876,6 +955,46 @@ export function Workspace({
 
                   {block.note && <p className="note">{block.note}</p>}
 
+                  <div className="block-photo">
+                    {block.image && (
+                      <figure>
+                        <img
+                          src={`/api/images/${block.image.id}`}
+                          alt={block.image.alt || block.heading}
+                          loading="lazy"
+                        />
+                        <figcaption>
+                          Photo:{" "}
+                          <a
+                            href={block.image.sourceUrl}
+                            target="_blank"
+                            rel="noreferrer noopener"
+                          >
+                            {block.image.sourceName}
+                          </a>
+                        </figcaption>
+                      </figure>
+                    )}
+                    <div className="block-photo-actions">
+                      <button
+                        type="button"
+                        className="link"
+                        onClick={() => void openPicker(block)}
+                      >
+                        {block.image ? 'Change photo' : 'Add photo'}
+                      </button>
+                      {block.image && (
+                        <button
+                          type="button"
+                          className="link danger"
+                          onClick={() => void removeImage(block)}
+                        >
+                          Remove photo
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
                   {editing?.id === block.id ? (
                     <div className="inline-editor">
                       <label className="field">
@@ -939,6 +1058,77 @@ export function Workspace({
           )}
         </section>
       </div>
+
+      {picker && (
+        <div
+          className="sheet"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Choose a photo"
+        >
+          <div className="sheet-card image-picker">
+            <div className="settings-head">
+              <h2>Photo for this block</h2>
+              <button type="button" className="quiet" onClick={() => setPicker(null)}>
+                Close
+              </button>
+            </div>
+            <p className="hint">
+              These photos come from {picker.sourceName}. Pick one. The report shows it with the
+              page name under it.
+            </p>
+            {pickerError && (
+              <p role="alert" className="error">
+                {pickerError}
+              </p>
+            )}
+            {pickerBusy === 'load' && <p className="hint">Looking for photos…</p>}
+            <div className="image-grid">
+              {candidates.map((candidate) => (
+                <button
+                  key={candidate.url}
+                  type="button"
+                  className="image-choice"
+                  disabled={pickerBusy !== ''}
+                  onClick={() => void saveImage(picker, candidate.url, candidate.alt)}
+                >
+                  <img src={candidate.url} alt={candidate.alt || 'Photo'} loading="lazy" />
+                </button>
+              ))}
+            </div>
+            <label className="field">
+              <span>Or paste an image link</span>
+              <input
+                value={pasteUrl}
+                onChange={(event) => setPasteUrl(event.target.value)}
+                placeholder="https://…/photo.jpg"
+              />
+            </label>
+            <div className="actions">
+              <button
+                type="button"
+                disabled={pickerBusy !== '' || !/^https?:\/\//i.test(pasteUrl.trim())}
+                onClick={() => void saveImage(picker, pasteUrl.trim())}
+              >
+                {pickerBusy === 'save' ? 'Saving…' : 'Use this link'}
+              </button>
+              {picker.image && (
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={pickerBusy !== ''}
+                  onClick={() => void removeImage(picker)}
+                >
+                  Remove photo
+                </button>
+              )}
+              <button type="button" className="quiet" onClick={() => setPicker(null)}>
+                No photo
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {guideOpen && (
         <div className="sheet" role="dialog" aria-modal="true" aria-label="Build a guide">
