@@ -1,0 +1,21 @@
+import { readdirSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+// The uploader accepts dedicated public output, without metadata/source maps.
+function clean(dir) {
+  let entries
+  try {
+    entries = readdirSync(dir, { withFileTypes: true })
+  } catch {
+    return
+  }
+  for (const entry of entries) {
+    const path = join(dir, entry.name)
+    if (entry.name.startsWith('.') || entry.name.endsWith('.map'))
+      rmSync(path, { recursive: true, force: true })
+    else if (entry.isDirectory()) clean(path)
+  }
+}
+
+clean(fileURLToPath(new URL('../dist', import.meta.url)))

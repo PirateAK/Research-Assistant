@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.wrangler/
+.cloud-attachments/
+.freebuff/
+.env
+.env.*
+.dev.vars
+!.env.example

@@ -1,0 +1,508 @@
+import { afterAll, beforeAll, expect, test } from 'bun:test'
+import { Miniflare } from 'miniflare'
+import { createApp } from '../src/worker/app'
+import { buildQuery } from '../src/worker/research'
+import { emptySearchFields } from '../src/shared/types'
+import { currentUser, type Env } from '../src/worker/auth'
+import type { Providers, WebResult } from '../src/worker/providers'
+
+const runtime = new Miniflare({
+  workers: [
+    {
+      config: {
+        name: 'test-db',
+        compatibilityDate: '2026-11-11',
+        manifest: {
+          mainModule: 'index.js',
+          modules: {
+            'index.js': {
+              type: 'esm',
+              contents:
+                'export default { fetch() { return new Response("test") } }',
+            },
+          },
+        },
+        env: { DB: { type: 'd1', name: 'search-blocks-test' } },
+      },
+    },
+  ],
+  port: 0,
+})
+let env: Env
+beforeAll(async () => {
+  const db = await runtime.getD1Database('DB')
+  const files = new Map<string, Uint8Array>()
+  env = {
+    DB: db as unknown as D1Database,
+    APP_ORIGIN: 'https://app.example.test',
+    ASSETS: {
+      fetch: async () => new Response('public page'),
+    } as unknown as Fetcher,
+    FILES: {
+      put: async (key: string, value: Uint8Array) => {
+        files.set(key, value)
+      },
+      get: async (key: string) => {
+        const value = files.get(key)
+        return value ? { body: value } : null
+      },
+    } as unknown as R2Bucket,
+  }
+}, 20_000)
+afterAll(() => runtime.dispose())
+
+let webResults: WebResult[] = []
+const sent: { to: string; subject: string }[] = []
+const providers: Providers = {
+  async search() {
+    return webResults
+  },
+  async imageSearch() {
+    return {
+      pages: [
+        { title: 'Page one', url: 'https://a.example/one' },
+        { title: 'Page two', url: 'https://b.example/two' },
+      ],
+      exact: ['https://img.example/one.jpg'],
+      similar: [],
+      labels: ['cat'],
+    }
+  },
+  async sendEmail(message) {
+    sent.push({ to: message.to, subject: message.subject })
+  },
+}
+
+// This identity seam exists only in the app factory. The Worker entrypoint
+// never reads these test headers and always calls the real auth SDK.
+const app = createApp(
+  async (request) => {
+    const sub = request.headers.get('test-user')
+    return sub ? { sub } : null
+  },
+  () => providers,
+)
+const call = (
+  path: string,
+  user?: string,
+  method = 'GET',
+  body?: unknown,
+  origin = env.APP_ORIGIN!,
+) =>
+  app.request(
+    `https://app.example.test${path}`,
+    {
+      method,
+      headers: {
+        ...(user ? { 'test-user': user } : {}),
+        Origin: origin,
+        'Content-Type': 'application/json',
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    },
+    env,
+  )
+
+const fields = {
+  text: 'harbour water quality',
+  names: '',
+  location: 'Auckland',
+  include: '',
+  exclude: '',
+  from: '2024-01-01',
+  to: '2024-12-31',
+  count: 10,
+  documentName: '',
+  documentText: '',
+}
+
+type SearchBody = {
+  search: {
+    id: string
+    name: string
+    blocks: {
+      id: string
+      sourceName: string
+      url: string
+      heading: string
+      stars: number
+      note: string
+      items: { id: string; url: string; status: string }[]
+    }[]
+  }
+  message: string
+}
+
+test('keys sent by the Settings screen count, and server keys stay as fallback', async () => {
+  const plain = (await (await call('/api/session', 'alice')).json()) as {
+    keys: { search: boolean; image: boolean; email: boolean }
+  }
+  expect(plain.keys.search).toBe(false)
+  expect(plain.keys.image).toBe(false)
+
+  const keyed = await app.request(
+    'https://app.example.test/api/session',
+    {
+      headers: {
+        'test-user': 'alice',
+        'x-search-key': 'exa-from-settings',
+        'x-vision-key': 'vision-from-settings',
+      },
+    },
+    env,
+  )
+  const body = (await keyed.json()) as {
+    keys: { search: boolean; image: boolean; email: boolean }
+  }
+  expect(body.keys.search).toBe(true)
+  expect(body.keys.image).toBe(true)
+  expect(body.keys.email).toBe(false)
+})
+
+test('private routes refuse signed-out users and public assets stay public', async () => {
+  for (const [path, method] of [
+    ['/api/searches', 'GET'],
+    ['/api/searches', 'POST'],
+    ['/api/blocks/absent', 'PATCH'],
+    ['/api/blocks/absent', 'DELETE'],
+    ['/api/reports/absent', 'GET'],
+  ] as const) {
+    const response = await call(path, undefined, method)
+    expect(response.status).toBe(401)
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store')
+  }
+  expect(await (await call('/')).text()).toBe('public page')
+  expect((await call('/api/health')).status).toBe(200)
+})
+
+test('a web search makes one block per source, scoped to its owner', async () => {
+  webResults = [
+    {
+      title: 'Harbour report',
+      url: 'https://www.council.example/report',
+      snippet: 'Water quality results for the harbour.',
+      publishedAt: Date.UTC(2024, 5, 1),
+    },
+    {
+      title: 'Community group',
+      url: 'https://group.example/harbour',
+      snippet: 'Volunteers test the water each month.',
+      publishedAt: null,
+    },
+  ]
+  const created = await call('/api/searches', 'alice', 'POST', { fields })
+  expect(created.status).toBe(201)
+  const body = (await created.json()) as SearchBody
+  expect(body.search.blocks).toHaveLength(2)
+  expect(body.search.blocks[0]!.sourceName).toBe('council.example')
+  expect(body.search.blocks[0]!.url).toBe('https://www.council.example/report')
+  expect(body.search.blocks[1]!.sourceName).toBe('group.example')
+  expect(
+    ((await (await call('/api/searches', 'bob')).json()) as { searches: unknown[] })
+      .searches,
+  ).toHaveLength(0)
+
+  const list = (await (await call('/api/searches', 'alice')).json()) as {
+    searches: { blockCount: number }[]
+  }
+  expect(list.searches[0]!.blockCount).toBe(2)
+})
+
+test('stars, notes and heading save; delete removes the block', async () => {
+  webResults = [
+    {
+      title: 'Harbour report',
+      url: 'https://council.example/report',
+      snippet: 'Water quality results.',
+      publishedAt: null,
+    },
+  ]
+  const created = (await (
+    await call('/api/searches', 'rater', 'POST', { fields })
+  ).json()) as SearchBody
+  const block = created.search.blocks[0]!
+
+  const rated = await call(`/api/blocks/${block.id}`, 'rater', 'PATCH', {
+    stars: 4,
+    note: 'Best data so far.',
+    heading: 'Council harbour data',
+  })
+  expect(rated.status).toBe(200)
+  const updated = (await rated.json()) as {
+    block: { stars: number; note: string; heading: string }
+  }
+  expect(updated.block).toMatchObject({
+    stars: 4,
+    note: 'Best data so far.',
+    heading: 'Council harbour data',
+  })
+  expect(
+    (
+      await call(`/api/blocks/${block.id}`, 'other', 'PATCH', { stars: 1 })
+    ).status,
+  ).toBe(404)
+  expect(
+    (await call(`/api/blocks/${block.id}`, 'rater', 'PATCH', { stars: 9 }))
+      .status,
+  ).toBe(400)
+  expect((await call(`/api/blocks/${block.id}`, 'rater', 'DELETE')).status).toBe(
+    200,
+  )
+  const search = (await (
+    await call(`/api/searches/${created.search.id}`, 'rater')
+  ).json()) as SearchBody
+  expect(search.search.blocks).toHaveLength(0)
+})
+
+test('include and ignore keywords filter the results', async () => {
+  webResults = [
+    {
+      title: 'Harbour report',
+      url: 'https://one.example/a',
+      snippet: 'Clean water data.',
+      publishedAt: null,
+    },
+    {
+      title: 'Harbour advert',
+      url: 'https://two.example/b',
+      snippet: 'Buy a boat today.',
+      publishedAt: null,
+    },
+  ]
+  const created = (await (
+    await call('/api/searches', 'filter', 'POST', {
+      fields: { ...fields, text: 'harbour', include: 'water', exclude: 'boat' },
+    })
+  ).json()) as SearchBody
+  expect(created.search.blocks).toHaveLength(1)
+  expect(created.search.blocks[0]!.url).toBe('https://one.example/a')
+})
+
+test('a report holds the blocks in star order and stays private', async () => {
+  webResults = [
+    {
+      title: 'First source',
+      url: 'https://one.example/a',
+      snippet: 'Data.',
+      publishedAt: null,
+    },
+    {
+      title: 'Second source',
+      url: 'https://two.example/b',
+      snippet: 'More data.',
+      publishedAt: null,
+    },
+  ]
+  const created = (await (
+    await call('/api/searches', 'builder', 'POST', { fields })
+  ).json()) as SearchBody
+  const second = created.search.blocks[1]!
+
+  await call(`/api/blocks/${second.id}`, 'builder', 'PATCH', { stars: 5 })
+  const report = (await (
+    await call('/api/reports', 'builder', 'POST', {
+      searchId: created.search.id,
+    })
+  ).json()) as {
+    report: {
+      id: string
+      blocks: { stars: number }[]
+      fields: { text: string }
+    }
+  }
+  expect(report.report.blocks.map((block) => block.stars)).toEqual([5, 0])
+  expect(report.report.fields.text).toBe(fields.text)
+
+  const loaded = (await (
+    await call(`/api/reports/${report.report.id}`, 'builder')
+  ).json()) as { report: { name: string } }
+  expect(loaded.report.name).toContain('harbour')
+
+  const listed = (await (await call('/api/reports', 'builder')).json()) as {
+    reports: { id: string; name: string; blockCount: number }[]
+  }
+  expect(listed.reports).toHaveLength(1)
+  expect(listed.reports[0]!.id).toBe(report.report.id)
+  expect(listed.reports[0]!.blockCount).toBe(2)
+  expect(
+    ((await (await call('/api/reports', 'nobody')).json()) as { reports: unknown[] })
+      .reports,
+  ).toHaveLength(0)
+  expect((await call(`/api/reports/${report.report.id}`, 'nobody')).status).toBe(404)
+})
+
+test('an invite email sends the app link to one address', async () => {
+  sent.length = 0
+  const ok = await call('/api/invite', 'alice', 'POST', { to: 'friend@example.com' })
+  expect(ok.status).toBe(200)
+  expect(sent.at(-1)).toMatchObject({ to: 'friend@example.com' })
+  expect(sent.at(-1)!.subject).toContain('Search Blocks')
+  expect((await call('/api/invite', 'alice', 'POST', { to: 'nope' })).status).toBe(400)
+  expect(
+    (await call('/api/invite', undefined, 'POST', { to: 'friend@example.com' })).status,
+  ).toBe(401)
+})
+
+test('an image search makes blocks from the Vision matches and keeps the image', async () => {
+  const image = Buffer.from('not really an image').toString('base64')
+  const response = await call('/api/images', 'vision', 'POST', {
+    fields: { ...fields, text: '' },
+    imageBase64: `data:image/png;base64,${image}`,
+    imageType: 'image/png',
+    imageName: 'photo.png',
+  })
+  expect(response.status).toBe(201)
+  const body = (await response.json()) as SearchBody & { stored: boolean }
+  expect(body.stored).toBe(true)
+  expect(body.search.blocks.length).toBe(3)
+  const search = (await (
+    await call(`/api/searches/${body.search.id}`, 'vision')
+  ).json()) as SearchBody & { search: { imageUrl: string | null } }
+  expect(search.search.imageUrl).toMatch(/^\/api\/uploads\//)
+  const imageResponse = await call(search.search.imageUrl!, 'vision')
+  expect(imageResponse.status).toBe(200)
+  expect(imageResponse.headers.get('content-type')).toBe('image/png')
+})
+
+test('rejects foreign origins, bad fields and a missing database', async () => {
+  expect(
+    (
+      await call(
+        '/api/searches',
+        'alice',
+        'POST',
+        { fields },
+        'https://foreign.example',
+      )
+    ).status,
+  ).toBe(403)
+  expect(
+    (await call('/api/searches', 'alice', 'POST', { fields: { ...fields, text: '' } })).status,
+  ).toBe(400)
+  expect(
+    (await call('/api/searches', 'alice', 'POST', { fields: { ...fields, to: '2023-01-01' } }))
+      .status,
+  ).toBe(400)
+  const noDb = await app.request(
+    'https://app.example.test/api/searches',
+    { headers: { 'test-user': 'alice' }, method: 'GET' },
+    { ...env, DB: undefined },
+  )
+  expect(noDb.status).toBe(503)
+  expect(
+    await currentUser(new Request('https://app.example.test/'), {} as Env),
+  ).toBeNull()
+  expect(
+    await currentUser(new Request('http://localhost:5000/'), {
+      APP_ORIGIN: 'https://app.example.test',
+    } as Env),
+  ).toBeNull()
+  expect(
+    await currentUser(new Request('http://localhost:5000/'), {} as Env),
+  ).toMatchObject({ sub: 'local-preview' })
+})
+
+test('the query names images, videos or maps', () => {
+  const fields = { ...emptySearchFields, text: 'Auckland harbour' }
+  expect(buildQuery(fields)).toBe('Auckland harbour')
+  expect(buildQuery({ ...fields, kind: 'images' })).toBe('images of Auckland harbour')
+  expect(buildQuery({ ...fields, kind: 'videos' })).toBe('videos of Auckland harbour')
+  expect(buildQuery({ ...fields, kind: 'maps' })).toBe('maps of Auckland harbour')
+})
+
+test('a guide joins the rated blocks of several searches', async () => {
+  webResults = [
+    {
+      title: 'Alaska mushrooms',
+      url: 'https://fungi.example/alaska',
+      snippet: 'Where mushrooms grow in Alaska.',
+      publishedAt: null,
+    },
+  ]
+  const first = (await (
+    await call('/api/searches', 'guide', 'POST', {
+      fields: { ...fields, text: 'Mushrooms', location: 'Alaska' },
+    })
+  ).json()) as SearchBody
+
+  webResults = [
+    {
+      title: 'Mushroom safety',
+      url: 'https://safety.example/mushrooms',
+      snippet: 'How to stay safe.',
+      publishedAt: null,
+    },
+  ]
+  const second = (await (
+    await call('/api/searches', 'guide', 'POST', {
+      fields: { ...fields, text: 'Mushroom safety', location: 'Alaska' },
+    })
+  ).json()) as SearchBody
+
+  await call(`/api/blocks/${first.search.blocks[0]!.id}`, 'guide', 'PATCH', { stars: 5 })
+  await call(`/api/blocks/${second.search.blocks[0]!.id}`, 'guide', 'PATCH', { stars: 3 })
+
+  const made = await call('/api/reports', 'guide', 'POST', {
+    searchIds: [first.search.id, second.search.id],
+    name: 'Mushrooms in Alaska',
+  })
+  expect(made.status).toBe(201)
+  const guide = (await made.json()) as {
+    report: {
+      name: string
+      fields: { text: string }
+      blocks: { url: string; stars: number; section?: string }[]
+    }
+  }
+  expect(guide.report.name).toBe('Mushrooms in Alaska')
+  expect(guide.report.fields.text).toBe('Mushrooms in Alaska')
+  expect(guide.report.blocks.map((block) => block.url)).toEqual([
+    'https://fungi.example/alaska',
+    'https://safety.example/mushrooms',
+  ])
+  expect(guide.report.blocks.map((block) => block.stars)).toEqual([5, 3])
+  expect(guide.report.blocks.map((block) => block.section)).toEqual([
+    'Mushrooms',
+    'Mushroom safety',
+  ])
+
+  webResults = [
+    { title: 'Unrated page', url: 'https://other.example/page', snippet: '', publishedAt: null },
+  ]
+  const third = (await (
+    await call('/api/searches', 'guide', 'POST', {
+      fields: { ...fields, text: 'Unrated search', location: 'Alaska' },
+    })
+  ).json()) as SearchBody
+  const none = await call('/api/reports', 'guide', 'POST', {
+    searchIds: [third.search.id],
+    name: 'No ratings yet',
+  })
+  expect(none.status).toBe(400)
+})
+
+test('a search and a report can be deleted, by their owner only', async () => {
+  webResults = [
+    { title: 'Delete me', url: 'https://gone.example/page', snippet: '', publishedAt: null },
+  ]
+  const made = (await (
+    await call('/api/searches', 'deleter', 'POST', { fields })
+  ).json()) as SearchBody
+  const madeReport = (await (
+    await call('/api/reports', 'deleter', 'POST', { searchId: made.search.id })
+  ).json()) as { report: { id: string } }
+
+  expect((await call(`/api/searches/${made.search.id}`, 'bob', 'DELETE')).status).toBe(404)
+  expect((await call(`/api/searches/${made.search.id}`, 'deleter', 'DELETE')).status).toBe(200)
+  expect((await call(`/api/searches/${made.search.id}`, 'deleter')).status).toBe(404)
+  const left = (await (await call('/api/searches', 'deleter')).json()) as { searches: unknown[] }
+  expect(left.searches).toHaveLength(0)
+
+  // A report keeps its snapshot after the search is gone.
+  expect((await call(`/api/reports/${madeReport.report.id}`, 'deleter')).status).toBe(200)
+  expect((await call(`/api/reports/${madeReport.report.id}`, 'bob', 'DELETE')).status).toBe(404)
+  expect((await call(`/api/reports/${madeReport.report.id}`, 'deleter', 'DELETE')).status).toBe(200)
+  expect((await call(`/api/reports/${madeReport.report.id}`, 'deleter')).status).toBe(404)
+  const reports = (await (await call('/api/reports', 'deleter')).json()) as { reports: unknown[] }
+  expect(reports.reports).toHaveLength(0)
+})

@@ -1,0 +1,740 @@
+import { isSameOriginRequest } from '@freebuff/auth'
+import type { FreebuffUser } from '@freebuff/auth'
+import { Hono, type Context } from 'hono'
+import { bodyLimit } from 'hono/body-limit'
+import type { Block, Report, Search, SearchFields, Session } from '../shared/types'
+import { emptySearchFields } from '../shared/types'
+import { appOrigin, currentUser, isLocalPreview, type Env } from './auth'
+import {
+  ensureSchema,
+  mapBlock,
+  mapItem,
+  mapSummary,
+  parseFields,
+  type BlockRow,
+  type ItemRow,
+  type ReportRow,
+  type SearchRow,
+  type SummaryRow,
+} from './db'
+import { ProviderError, realProviders, type Providers, type WebResult } from './providers'
+import {
+  blocksFromResults,
+  blocksFromVision,
+  buildQuery,
+  filterResults,
+  inviteHtml,
+  reportFromSearch,
+  type BlockSeed,
+} from './research'
+
+type AppContext = {
+  Bindings: Env
+  Variables: { user: FreebuffUser; db: D1Database }
+}
+type Authenticate = (request: Request, env: Env) => Promise<FreebuffUser | null>
+type ProvidersFactory = (env: Env) => Providers
+
+const MAX = {
+  text: 500,
+  names: 200,
+  location: 200,
+  include: 200,
+  exclude: 200,
+  documentText: 20_000,
+  note: 2000,
+  heading: 300,
+}
+
+const readString = (value: unknown, max: number): string =>
+  typeof value === 'string' ? value.trim().slice(0, max) : ''
+
+const readDate = (value: unknown): string =>
+  typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : ''
+
+function readFields(raw: unknown, needText: boolean): SearchFields | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const input = raw as Record<string, unknown>
+  const kind = input.kind as SearchFields['kind']
+  const fields: SearchFields = {
+    kind: ['images', 'videos', 'maps'].includes(kind) ? kind : 'web',
+    text: readString(input.text, MAX.text),
+    names: readString(input.names, MAX.names),
+    location: readString(input.location, MAX.location),
+    include: readString(input.include, MAX.include),
+    exclude: readString(input.exclude, MAX.exclude),
+    from: readDate(input.from),
+    to: readDate(input.to),
+    count: Math.min(
+      25,
+      Math.max(5, Number.isInteger(input.count) ? Number(input.count) : 10),
+    ),
+    documentName: readString(input.documentName, 200),
+    documentText: readString(input.documentText, MAX.documentText),
+  }
+  if (needText && !fields.text) return null
+  if (fields.from && fields.to && fields.from > fields.to) return null
+  return fields
+}
+
+const tooLarge = (c: Context<AppContext>) =>
+  c.json({ error: 'That request is too large.' }, 413)
+
+/**
+ * Keys can come from the Settings screen of this browser. They are used for this
+ * request only and never stored. Server variables stay as the fallback.
+ */
+function requestEnv(request: Request, env: Env): Env {
+  const header = (name: string): string | undefined => {
+    const value = request.headers.get(name)?.trim()
+    return value ? value.slice(0, 400) : undefined
+  }
+  const exa = header('x-search-key')
+  const vision = header('x-vision-key')
+  const resend = header('x-email-key')
+  const mailFrom = header('x-mail-from')
+  if (!exa && !vision && !resend && !mailFrom) return env
+  return {
+    ...env,
+    EXA_API_KEY: exa || env.EXA_API_KEY,
+    GOOGLE_VISION_API_KEY: vision || env.GOOGLE_VISION_API_KEY,
+    RESEND_API_KEY: resend || env.RESEND_API_KEY,
+    MAIL_FROM: mailFrom || env.MAIL_FROM,
+  }
+}
+
+async function providerFailure(c: Context<AppContext>, error: unknown) {
+  if (error instanceof ProviderError)
+    return c.json({ error: error.message }, error.status)
+  console.error('provider failure', error)
+  return c.json({ error: 'Something went wrong. Please try again.' }, 500)
+}
+
+async function insertBlocks(
+  db: D1Database,
+  owner: string,
+  searchId: string,
+  seeds: BlockSeed[],
+  query: string,
+  now: number,
+): Promise<void> {
+  const statements: D1PreparedStatement[] = []
+  seeds.forEach((seed, position) => {
+    const blockId = crypto.randomUUID()
+    statements.push(
+      db
+        .prepare(
+          `INSERT INTO blocks (id, search_id, owner_sub, source_name, url, heading, stars, note, query, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, 0, '', ?, ?, ?)`,
+        )
+        .bind(
+          blockId,
+          searchId,
+          owner,
+          seed.sourceName,
+          seed.url,
+          seed.heading,
+          query,
+          now + position,
+          now + position,
+        ),
+    )
+    seed.items.forEach((item, index) => {
+      const stamp = now + position + index / 100
+      statements.push(
+        db
+          .prepare(
+            `INSERT INTO block_items (id, block_id, owner_sub, title, url, snippet, published_at, first_seen, last_seen, status)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'current')`,
+          )
+          .bind(
+            crypto.randomUUID(),
+            blockId,
+            owner,
+            item.title,
+            item.url,
+            item.snippet,
+            item.publishedAt,
+            stamp,
+            stamp,
+          ),
+      )
+    })
+  })
+  if (statements.length) await db.batch(statements)
+}
+
+async function loadSearch(
+  db: D1Database,
+  owner: string,
+  id: string,
+): Promise<Search | null> {
+  const row = await db
+    .prepare('SELECT * FROM searches WHERE id = ? AND owner_sub = ?')
+    .bind(id, owner)
+    .first<SearchRow>()
+  if (!row) return null
+  const blocks = await db
+    .prepare(
+      'SELECT * FROM blocks WHERE search_id = ? AND owner_sub = ? ORDER BY created_at ASC, id ASC',
+    )
+    .bind(id, owner)
+    .all<BlockRow>()
+  const items = await db
+    .prepare(
+      `SELECT block_items.* FROM block_items
+       JOIN blocks ON blocks.id = block_items.block_id
+       WHERE blocks.search_id = ? AND block_items.owner_sub = ?
+       ORDER BY block_items.first_seen ASC, block_items.id ASC`,
+    )
+    .bind(id, owner)
+    .all<ItemRow>()
+  return {
+    id: row.id,
+    name: row.name,
+    fields: parseFields(row.fields),
+    imageUrl: row.image_upload_id ? `/api/uploads/${row.image_upload_id}` : null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    blocks: blocks.results.map((block) =>
+      mapBlock(
+        block,
+        items.results
+          .filter((item) => item.block_id === block.id)
+          .map(mapItem),
+      ),
+    ),
+  }
+}
+
+async function loadBlock(
+  db: D1Database,
+  owner: string,
+  id: string,
+): Promise<Block | null> {
+  const row = await db
+    .prepare('SELECT * FROM blocks WHERE id = ? AND owner_sub = ?')
+    .bind(id, owner)
+    .first<BlockRow>()
+  if (!row) return null
+  const items = await db
+    .prepare(
+      'SELECT * FROM block_items WHERE block_id = ? AND owner_sub = ? ORDER BY first_seen ASC, id ASC',
+    )
+    .bind(id, owner)
+    .all<ItemRow>()
+  return mapBlock(row, items.results.map(mapItem))
+}
+
+export function createApp(
+  authenticate: Authenticate = currentUser,
+  providersFor: ProvidersFactory = realProviders,
+) {
+  const app = new Hono<AppContext>()
+  const requestProviders = (c: Context<AppContext>) =>
+    providersFor(requestEnv(c.req.raw, c.env))
+
+  app.get('/api/health', (c) => c.json({ ok: true }))
+  app.use('/api/*', async (c, next) => {
+    c.header('Cache-Control', 'private, no-store')
+    await next()
+  })
+  app.use('/api/*', async (c, next) => {
+    if (c.req.path === '/api/session' || c.req.path === '/api/health')
+      return next()
+    const user = await authenticate(c.req.raw, c.env)
+    if (!user) return c.json({ error: 'Sign in required.' }, 401)
+    if (!['GET', 'HEAD'].includes(c.req.method)) {
+      const origin = appOrigin(c.req.raw, c.env)
+      if (!origin || !isSameOriginRequest(c.req.raw, origin))
+        return c.json({ error: 'Cross-origin request refused.' }, 403)
+    }
+    if (!c.env.DB)
+      return c.json(
+        { error: 'This app is still being set up. Please try again later.' },
+        503,
+      )
+    await ensureSchema(c.env.DB)
+    c.set('user', user)
+    c.set('db', c.env.DB)
+    await next()
+  })
+
+  app.get('/api/session', async (c) => {
+    const keyed = requestEnv(c.req.raw, c.env)
+    const session: Session = {
+      user: await authenticate(c.req.raw, c.env),
+      mode: isLocalPreview(c.req.raw, c.env)
+        ? 'local'
+        : c.env.FREEBUFF_CLIENT_ID && c.env.APP_ORIGIN
+          ? 'freebuff'
+          : 'setup',
+      database: Boolean(c.env.DB),
+      keys: {
+        search: Boolean(keyed.EXA_API_KEY),
+        image: Boolean(keyed.GOOGLE_VISION_API_KEY),
+        email: Boolean(keyed.RESEND_API_KEY),
+      },
+    }
+    return c.json(session)
+  })
+
+  app.use('/api/searches', bodyLimit({ maxSize: 512 * 1024, onError: tooLarge }))
+  app.use(
+    '/api/searches/*',
+    bodyLimit({ maxSize: 512 * 1024, onError: tooLarge }),
+  )
+  app.use('/api/images', bodyLimit({ maxSize: 9 * 1024 * 1024, onError: tooLarge }))
+  app.use(
+    '/api/reports/*',
+    bodyLimit({ maxSize: 128 * 1024, onError: tooLarge }),
+  )
+  app.use('/api/reports', bodyLimit({ maxSize: 128 * 1024, onError: tooLarge }))
+  app.use('/api/invite', bodyLimit({ maxSize: 8 * 1024, onError: tooLarge }))
+
+  app.get('/api/searches', async (c) => {
+    const rows = await c
+      .get('db')
+      .prepare(
+        `SELECT searches.id, searches.name, searches.created_at,
+          (SELECT COUNT(*) FROM blocks WHERE blocks.search_id = searches.id) AS block_count,
+          (SELECT COUNT(*) FROM blocks WHERE blocks.search_id = searches.id AND blocks.stars > 0) AS rated_count
+         FROM searches WHERE owner_sub = ?
+         ORDER BY created_at DESC, id DESC LIMIT 50`,
+      )
+      .bind(c.get('user').sub)
+      .all<SummaryRow>()
+    return c.json({ searches: rows.results.map(mapSummary) })
+  })
+
+  app.get('/api/searches/:id', async (c) => {
+    const search = await loadSearch(
+      c.get('db'),
+      c.get('user').sub,
+      c.req.param('id'),
+    )
+    return search
+      ? c.json({ search })
+      : c.json({ error: 'Search not found.' }, 404)
+  })
+
+  app.post('/api/searches', async (c) => {
+    const body = (await c.req.json().catch(() => null)) as {
+      fields?: unknown
+    } | null
+    const fields = readFields(body?.fields, true)
+    if (!fields)
+      return c.json(
+        { error: 'Add a search text of up to 500 characters and check the dates.' },
+        400,
+      )
+    const providers = requestProviders(c)
+    const query = buildQuery(fields)
+    let results: WebResult[]
+    try {
+      results = await providers.search(query, {
+        count: fields.count,
+        from: fields.from,
+        to: fields.to,
+      })
+    } catch (error) {
+      return providerFailure(c, error)
+    }
+    const kept = filterResults(results, fields)
+    const now = Date.now()
+    const id = crypto.randomUUID()
+    const owner = c.get('user').sub
+    const db = c.get('db')
+    await db
+      .prepare(
+        `INSERT INTO searches (id, owner_sub, name, fields, image_upload_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, NULL, ?, ?)`,
+      )
+      .bind(id, owner, fields.text.slice(0, 120), JSON.stringify(fields), now, now)
+      .run()
+    await insertBlocks(db, owner, id, blocksFromResults(kept), query, now)
+    const search = await loadSearch(db, owner, id)
+    return c.json(
+      {
+        search,
+        message: kept.length
+          ? `Found ${kept.length} ${kept.length === 1 ? 'source' : 'sources'}.`
+          : 'No results matched your text and keywords. Try wider fields.',
+      },
+      201,
+    )
+  })
+
+  app.post('/api/images', async (c) => {
+    const body = (await c.req.json().catch(() => null)) as {
+      fields?: unknown
+      imageBase64?: unknown
+      imageType?: unknown
+      imageName?: unknown
+    } | null
+    const fields = readFields(body?.fields, false)
+    if (!fields) return c.json({ error: 'Check the search fields.' }, 400)
+    const raw = typeof body?.imageBase64 === 'string' ? body.imageBase64 : ''
+    const base64 = raw.replace(/^data:[^;]+;base64,/, '')
+    if (!base64 || !/^[A-Za-z0-9+/=\s]+$/.test(base64.slice(0, 200)))
+      return c.json({ error: 'Add an image file to search with.' }, 400)
+    if (base64.length > 8_000_000)
+      return c.json({ error: 'Use an image of 6 MB or less.' }, 413)
+    const providers = requestProviders(c)
+    let vision
+    try {
+      vision = await providers.imageSearch(base64)
+    } catch (error) {
+      return providerFailure(c, error)
+    }
+    const seeds = blocksFromVision(vision)
+    const now = Date.now()
+    const id = crypto.randomUUID()
+    const owner = c.get('user').sub
+    const db = c.get('db')
+    let uploadId: string | null = null
+    if (c.env.FILES) {
+      try {
+        const bytes = Uint8Array.from(atob(base64.slice(0, 8_000_000)), (char) =>
+          char.charCodeAt(0),
+        )
+        uploadId = crypto.randomUUID()
+        const type =
+          typeof body?.imageType === 'string' &&
+          /^image\/[a-z0-9.+-]+$/i.test(body.imageType)
+            ? body.imageType
+            : 'image/jpeg'
+        await c.env.FILES.put(uploadId, bytes, {
+          httpMetadata: { contentType: type },
+        })
+        await db
+          .prepare(
+            'INSERT INTO uploads (id, owner_sub, filename, content_type, created_at) VALUES (?, ?, ?, ?, ?)',
+          )
+          .bind(
+            uploadId,
+            owner,
+            readString(body?.imageName, 200) || 'image',
+            type,
+            now,
+          )
+          .run()
+      } catch (error) {
+        console.error('image upload failed', error)
+        uploadId = null
+      }
+    }
+    const name = fields.text
+      ? `${fields.text} (image)`.slice(0, 120)
+      : `Image search ${new Date(now).toLocaleDateString('en-GB')}`
+    await db
+      .prepare(
+        `INSERT INTO searches (id, owner_sub, name, fields, image_upload_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(id, owner, name, JSON.stringify(fields), uploadId, now, now)
+      .run()
+    await insertBlocks(db, owner, id, seeds, fields.text || name, now)
+    const search = await loadSearch(db, owner, id)
+    const total = seeds.length
+    return c.json(
+      {
+        search,
+        message: total
+          ? `Found ${total} ${total === 1 ? 'source' : 'sources'} for this image.`
+          : 'Google Vision found no pages for this image. Try another file.',
+        stored: Boolean(uploadId),
+      },
+      201,
+    )
+  })
+
+  app.patch('/api/blocks/:id', async (c) => {
+    const body = (await c.req.json().catch(() => null)) as Record<
+      string,
+      unknown
+    > | null
+    if (!body || typeof body !== 'object' || Array.isArray(body))
+      return c.json({ error: 'Check the block values.' }, 400)
+    const sets: string[] = []
+    const bindings: unknown[] = []
+    if ('stars' in body) {
+      if (
+        !Number.isInteger(body.stars) ||
+        Number(body.stars) < 0 ||
+        Number(body.stars) > 5
+      )
+        return c.json({ error: 'Stars must be a whole number from 0 to 5.' }, 400)
+      sets.push('stars = ?')
+      bindings.push(body.stars)
+    }
+    if ('note' in body) {
+      if (typeof body.note !== 'string' || body.note.length > MAX.note)
+        return c.json({ error: 'Notes can be up to 2000 characters.' }, 400)
+      sets.push('note = ?')
+      bindings.push(body.note.trim())
+    }
+    if ('heading' in body) {
+      const heading = readString(body.heading, MAX.heading)
+      if (!heading) return c.json({ error: 'A block needs a heading.' }, 400)
+      sets.push('heading = ?')
+      bindings.push(heading)
+    }
+    if (!sets.length) return c.json({ error: 'Nothing to change.' }, 400)
+    const now = Date.now()
+    const updated = await c
+      .get('db')
+      .prepare(
+        `UPDATE blocks SET ${sets.join(', ')}, updated_at = ? WHERE id = ? AND owner_sub = ? RETURNING id`,
+      )
+      .bind(...bindings, now, c.req.param('id'), c.get('user').sub)
+      .first()
+    if (!updated) return c.json({ error: 'Block not found.' }, 404)
+    const block = await loadBlock(
+      c.get('db'),
+      c.get('user').sub,
+      c.req.param('id'),
+    )
+    return c.json({ block })
+  })
+
+  app.delete('/api/blocks/:id', async (c) => {
+    const blockId = c.req.param('id')
+    const owner = c.get('user').sub
+    const db = c.get('db')
+    const found = await db
+      .prepare('SELECT id FROM blocks WHERE id = ? AND owner_sub = ?')
+      .bind(blockId, owner)
+      .first()
+    if (!found) return c.json({ error: 'Block not found.' }, 404)
+    await db.batch([
+      db
+        .prepare('DELETE FROM block_items WHERE block_id = ? AND owner_sub = ?')
+        .bind(blockId, owner),
+      db
+        .prepare('DELETE FROM blocks WHERE id = ? AND owner_sub = ?')
+        .bind(blockId, owner),
+    ])
+    return c.json({ ok: true })
+  })
+
+  app.delete('/api/searches/:id', async (c) => {
+    const searchId = c.req.param('id')
+    const owner = c.get('user').sub
+    const db = c.get('db')
+    const found = await db
+      .prepare('SELECT id FROM searches WHERE id = ? AND owner_sub = ?')
+      .bind(searchId, owner)
+      .first()
+    if (!found) return c.json({ error: 'Search not found.' }, 404)
+    await db.batch([
+      db
+        .prepare(
+          'DELETE FROM block_items WHERE block_id IN (SELECT id FROM blocks WHERE search_id = ? AND owner_sub = ?)',
+        )
+        .bind(searchId, owner),
+      db.prepare('DELETE FROM blocks WHERE search_id = ? AND owner_sub = ?').bind(searchId, owner),
+      db.prepare('DELETE FROM searches WHERE id = ? AND owner_sub = ?').bind(searchId, owner),
+    ])
+    return c.json({ ok: true })
+  })
+
+  app.delete('/api/blocks/:id/items/:itemId', async (c) => {
+    const removed = await c
+      .get('db')
+      .prepare(
+        'DELETE FROM block_items WHERE id = ? AND block_id = ? AND owner_sub = ? RETURNING id',
+      )
+      .bind(c.req.param('itemId'), c.req.param('id'), c.get('user').sub)
+      .first()
+    if (!removed) return c.json({ error: 'Link not found.' }, 404)
+    const block = await loadBlock(
+      c.get('db'),
+      c.get('user').sub,
+      c.req.param('id'),
+    )
+    return c.json({ block })
+  })
+
+  app.get('/api/reports', async (c) => {
+    const rows = await c
+      .get('db')
+      .prepare(
+        'SELECT id, search_id, name, snapshot, created_at FROM reports WHERE owner_sub = ? ORDER BY created_at DESC LIMIT 50',
+      )
+      .bind(c.get('user').sub)
+      .all<ReportRow>()
+    return c.json({
+      reports: rows.results.map((row) => {
+        let blockCount = 0
+        try {
+          blockCount = (JSON.parse(row.snapshot) as Report).blocks.length
+        } catch {
+          blockCount = 0
+        }
+        return {
+          id: row.id,
+          searchId: row.search_id,
+          name: row.name,
+          createdAt: row.created_at,
+          blockCount,
+        }
+      }),
+    })
+  })
+
+  app.post('/api/reports', async (c) => {
+    const body = (await c.req.json().catch(() => null)) as {
+      searchId?: unknown
+      searchIds?: unknown
+      name?: unknown
+    } | null
+    const owner = c.get('user').sub
+    const db = c.get('db')
+    const now = Date.now()
+    const id = crypto.randomUUID()
+    const title = readString(body?.name, 160)
+    const ids = Array.isArray(body?.searchIds)
+      ? body.searchIds
+          .filter((value): value is string => typeof value === 'string')
+          .slice(0, 20)
+      : []
+
+    let report: Report
+    if (ids.length) {
+      // A guide joins the rated blocks of several searches into one PDF.
+      if (!title) return c.json({ error: 'Add a title for the guide.' }, 400)
+      const searches: Search[] = []
+      for (const searchId of ids) {
+        const found = await loadSearch(db, owner, searchId)
+        if (found) searches.push(found)
+      }
+      if (!searches.length) return c.json({ error: 'Search not found.' }, 404)
+      // Keep the searches in the order they were ticked, one section each.
+      const seen = new Set<string>()
+      const blocks: Block[] = []
+      for (const search of searches) {
+        const rated = search.blocks
+          .filter((block) => block.stars > 0)
+          .sort((a, b) => b.stars - a.stars || b.updatedAt - a.updatedAt)
+        for (const block of rated) {
+          if (seen.has(block.url)) continue
+          seen.add(block.url)
+          blocks.push({ ...block, section: search.name })
+        }
+      }
+      blocks.splice(80)
+      if (!blocks.length)
+        return c.json(
+          { error: 'Rate some blocks first. Only rated blocks go in a guide.' },
+          400,
+        )
+      report = {
+        id,
+        searchId: searches[0]!.id,
+        name: title,
+        createdAt: now,
+        fields: { ...emptySearchFields, text: title },
+        imageUrl: null,
+        blocks,
+      }
+    } else {
+      const searchId = typeof body?.searchId === 'string' ? body.searchId : ''
+      const search = await loadSearch(db, owner, searchId)
+      if (!search) return c.json({ error: 'Search not found.' }, 404)
+      if (!search.blocks.length)
+        return c.json({ error: 'Add at least one block before you build a report.' }, 400)
+      const name =
+        title || search.name || `Report ${new Date(now).toLocaleDateString('en-GB')}`
+      report = reportFromSearch(search, id, name, now)
+    }
+
+    await db
+      .prepare(
+        'INSERT INTO reports (id, search_id, owner_sub, name, snapshot, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+      )
+      .bind(id, report.searchId, owner, report.name, JSON.stringify(report), now)
+      .run()
+    return c.json({ report }, 201)
+  })
+
+  app.get('/api/reports/:id', async (c) => {
+    const row = await c
+      .get('db')
+      .prepare('SELECT * FROM reports WHERE id = ? AND owner_sub = ?')
+      .bind(c.req.param('id'), c.get('user').sub)
+      .first<ReportRow>()
+    if (!row) return c.json({ error: 'Report not found.' }, 404)
+    try {
+      return c.json({ report: JSON.parse(row.snapshot) as Report })
+    } catch {
+      return c.json({ error: 'This report cannot be read.' }, 500)
+    }
+  })
+
+  app.delete('/api/reports/:id', async (c) => {
+    const removed = await c
+      .get('db')
+      .prepare('DELETE FROM reports WHERE id = ? AND owner_sub = ? RETURNING id')
+      .bind(c.req.param('id'), c.get('user').sub)
+      .first()
+    if (!removed) return c.json({ error: 'Report not found.' }, 404)
+    return c.json({ ok: true })
+  })
+
+  app.post('/api/invite', async (c) => {
+    const body = (await c.req.json().catch(() => null)) as {
+      to?: unknown
+    } | null
+    const to = readString(body?.to, 200)
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(to))
+      return c.json({ error: 'Add an email address to send to.' }, 400)
+    const origin = appOrigin(c.req.raw, c.env)
+    if (!origin)
+      return c.json({ error: 'The app has no public address yet.' }, 400)
+    const keyed = requestEnv(c.req.raw, c.env)
+    try {
+      await providersFor(keyed).sendEmail({
+        from: keyed.MAIL_FROM || 'Search Blocks <onboarding@resend.dev>',
+        to,
+        subject: 'Search Blocks: a research tool for your notes',
+        html: inviteHtml(origin),
+      })
+    } catch (error) {
+      return providerFailure(c, error)
+    }
+    return c.json({ ok: true, message: `Sent the app link to ${to}.` })
+  })
+
+  app.get('/api/uploads/:id', async (c) => {
+    const db = c.get('db')
+    const id = c.req.param('id')
+    const row = await db
+      .prepare(
+        'SELECT content_type FROM uploads WHERE id = ? AND owner_sub = ?',
+      )
+      .bind(id, c.get('user').sub)
+      .first<{ content_type: string }>()
+    if (!row || !c.env.FILES)
+      return c.json({ error: 'Image not found.' }, 404)
+    const object = await c.env.FILES.get(id)
+    if (!object) return c.json({ error: 'Image not found.' }, 404)
+    return new Response(object.body, {
+      headers: {
+        'content-type': row.content_type,
+        'cache-control': 'private, max-age=3600',
+      },
+    })
+  })
+
+  app.notFound((c) =>
+    c.req.path === '/api' || c.req.path.startsWith('/api/')
+      ? c.json({ error: 'Endpoint not found.' }, 404)
+      : c.env.ASSETS.fetch(c.req.raw),
+  )
+  app.onError((error, c) => {
+    console.error(error)
+    return c.json({ error: 'Something went wrong. Please try again.' }, 500)
+  })
+  return app
+}

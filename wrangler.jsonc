@@ -1,0 +1,17 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "search-blocks",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2026-11-11",
+  "assets": {
+    "binding": "ASSETS",
+    "run_worker_first": true,
+    "not_found_handling": "single-page-application"
+  },
+  // Only local data during development. Sites provisions its own database.
+  "d1_databases": [
+    { "binding": "DB", "database_name": "search-blocks", "database_id": "00000000-0000-0000-0000-000000000000" }
+  ],
+  // Local file storage for uploaded search images.
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "search-blocks-files" }]
+}

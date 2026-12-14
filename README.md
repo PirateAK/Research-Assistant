@@ -1,0 +1,121 @@
+# Search Blocks
+
+Search the web from fields you set, get one block per source, rate each block
+from 0 to 5 stars, delete the weak ones, then build a report sorted by stars
+and save it as a PDF for your research notes. Sharing is the PDF itself: the
+app has no share links. An **Invite** button emails the app link to another
+student.
+
+## Start and check
+
+```sh
+bun install
+bun run dev
+bun run typecheck
+bun run build
+bun test
+```
+
+Open the URL printed by Vite. The server binds to `127.0.0.1` and runs the
+Worker with a local D1 database and a local `FILES` bucket. With no auth
+configuration on a loopback origin, one clearly labelled local preview identity
+is used. This fallback never applies on a hosted origin.
+
+## Keys
+
+Open **Settings** in the app header and paste the keys there. They are kept in
+this browser only, sent with each request and used for that request only. You
+can also put them in `.env` for the whole server; saved keys take priority.
+The Settings screen also holds the theme (System, Light or Dark) and the account
+status.
+
+| Key | What it does |
+| --- | --- |
+| Search key | Web search through Exa (`https://api.exa.ai/search`). |
+| Image key | Image search with Cloud Vision Web Detection. Enable the Vision API and billing on the Google Cloud project. 1,000 images a month are free. |
+| Email key | Invite email through Resend. Without a verified sending domain Resend only delivers to your own address. |
+| Send invites from | Optional sender, for example `Search Blocks <reports@yourdomain.com>`. Defaults to Resend's test sender. |
+
+Server variables with the same job: `EXA_API_KEY`, `GOOGLE_VISION_API_KEY`,
+`RESEND_API_KEY`, `MAIL_FROM`. Without a key, that part of the app shows a
+setup note; nothing is faked.
+
+## Local use
+
+`bun run dev` runs the app on this computer at `http://127.0.0.1:5173` with a
+local database and a local image store. Searches, blocks, reports and images
+stay in this project folder (`.wrangler/state`). The only web activity is the
+search request to Exa, the image request to Google Vision, and the email to
+Resend when you send one. Publishing is optional; without it there is no
+Freebuff sign-in and the local preview account is used.
+
+## How it works
+
+- `src/client/App.tsx` — search fields, the block list, stars, undo delete.
+- `src/client/Report.tsx` — report view and Print / Save as PDF.
+- `src/client/InviteDialog.tsx` — email the app link to another student.
+- `src/client/extract.ts` — text from PDF, DOCX and TXT files in the browser.
+- `src/worker/app.ts` — the private API, ownership checks and validation.
+- `src/worker/providers.ts` — Exa, Google Vision and Resend calls.
+- `src/worker/research.ts` — query building, include/ignore filters, report.
+- `src/worker/db.ts` — D1 schema and row mapping.
+
+Search text, names, locations, include and ignore keywords and the date range
+go to Exa (`startPublishedDate` / `endPublishedDate`). Include and ignore
+keywords are also checked on the returned title and text. Document text is
+added to the query and the file stays with the search. Each result becomes one
+block: source name, page title, link, snippet, date, stars and a note.
+
+Image search sends the file to Cloud Vision Web Detection. Pages that use the
+image become blocks, and exact or similar image matches are grouped by site.
+Vision finds where an image appears; it does not search the subject of a photo.
+
+An invite goes to `/api/invite`, which sends one short email with the app link
+from `MAIL_FROM`. No search, block or report is shared by that email.
+
+**Find** above the text box picks what to look for: **Web pages**, **Images**,
+**Videos** or **Maps**. Images, videos and maps add those words to the query,
+for example "images of Auckland harbour". The results are web pages, not image
+files. A report made from such a search says "Find: images" (or videos, maps).
+
+## Guides
+
+A guide joins the rated blocks of several searches into one PDF. Rate the
+blocks in each search. Then press **Build guide**, type a title such as
+"Mushrooms in Alaska", tick the searches, and press **Build guide** again. Only
+blocks with 1 star or more go in the guide. Each search makes a small section,
+under a heading such as "Search: Mushrooms", in the order you ticked them. The
+same source from two searches appears once. A guide is a report: it opens at `/report/<id>` and prints with
+Save as PDF.
+
+To remove a saved search, pick **Delete** next to **Clear**, then **Delete**
+again to confirm. Its blocks go too. Reports made from it stay, because they
+keep their own copy. To remove a report or a guide, open **Reports**, press
+**Delete**, then **Delete** again.
+
+The workspace fits the browser window. It does not scroll: the block list
+shows a short page, with Previous and Next. A tall window shows 3 blocks, a
+normal window 2 and a phone 1. On a narrow screen the **Search** and **Blocks**
+tabs share the screen, and **More fields…** shows the extra fields. Saved
+reports open from the **Reports** button.
+
+On a report, press **Leave out** on a block, or untick it in **Change
+selection**, to keep it out of the PDF. The note under the title says how many
+blocks are left out and why. The report page keeps these choices in this
+browser under `search-blocks-print:<report id>`, so a reload does not lose
+them. The PDF is the only way to share a report.
+
+## Publish with Freebuff
+
+When the user requests publishing, use the Publish button or the Sites tools:
+enable Sign in with Freebuff, provision database storage as `DB`, add file
+storage as `FILES` (needed to keep search images), and deploy with
+`deploy.json`. Sites injects `FREEBUFF_CLIENT_ID`, `FREEBUFF_ISSUER` and
+`APP_ORIGIN`. Keys go in Sites → Secrets, not in the repository.
+
+Read `node_modules/@freebuff/auth/AGENTS.md` before changing sign-in. Private
+routes authenticate every request, key records by `sub`, reject foreign-origin
+mutations and return private/no-store responses.
+
+`bun test` runs against a real local D1 database through Miniflare and uses
+fake search, image and email providers, so it needs no keys.

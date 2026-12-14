@@ -1,0 +1,1067 @@
+import { useEffect, useRef, useState } from 'react'
+import type {
+  Block,
+  ReportSummary,
+  Search,
+  SearchFields,
+  SearchKind,
+  SearchSummary,
+  Session,
+} from '../shared/types'
+import { emptySearchFields } from '../shared/types'
+import { jsonPatch, jsonPost, request } from './api'
+import { readDocument, readImage, type UploadedImage } from './extract'
+import type { Settings } from './settings'
+
+type Sort = 'stars' | 'newest' | 'unrated'
+
+const kindHint: Record<SearchKind, string> = {
+  web: '',
+  images: 'Finds pages with images. The PDF shows links, not the image files.',
+  videos: 'Finds pages with videos or clips.',
+  maps: 'Finds map pages for a place.',
+}
+
+/** Pick a page size that fits the window, so the list needs no scroll. */
+const pageSizeFor = (width: number, height: number) =>
+  width < 600 ? 1 : height >= 1000 ? 3 : 2
+
+const sortBlocks = (blocks: Block[], sort: Sort): Block[] => {
+  const copy = [...blocks]
+  if (sort === 'newest') copy.sort((a, b) => b.createdAt - a.createdAt)
+  else if (sort === 'unrated')
+    copy.sort(
+      (a, b) => Number(a.stars > 0) - Number(b.stars > 0) || b.updatedAt - a.updatedAt,
+    )
+  else copy.sort((a, b) => b.stars - a.stars || b.updatedAt - a.updatedAt)
+  return copy
+}
+
+const shortDate = (value: number | null) =>
+  value === null
+    ? ''
+    : new Date(value).toLocaleDateString(undefined, {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric',
+      })
+
+export function Workspace({
+  session,
+  settings,
+}: {
+  session: Session
+  settings: Settings
+}) {
+  const enabled = Boolean(session.user && session.database)
+  const canSearch = Boolean(settings.exa) || session.keys.search
+  const canImage = Boolean(settings.vision) || session.keys.image
+  const [list, setList] = useState<SearchSummary[]>([])
+  const [reports, setReports] = useState<ReportSummary[]>([])
+  const [search, setSearch] = useState<Search | null>(null)
+  const [fields, setFields] = useState<SearchFields>({ ...emptySearchFields })
+  const [sort, setSort] = useState<Sort>('stars')
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(() =>
+    pageSizeFor(window.innerWidth, window.innerHeight),
+  )
+  const [moreFields, setMoreFields] = useState(false)
+  const [view, setView] = useState<'search' | 'blocks'>('search')
+  const [reportsOpen, setReportsOpen] = useState(false)
+  const [guideOpen, setGuideOpen] = useState(false)
+  const [confirmSearch, setConfirmSearch] = useState(false)
+  const [confirmReport, setConfirmReport] = useState('')
+  const [guideName, setGuideName] = useState('')
+  const [guideIds, setGuideIds] = useState<string[]>([])
+  const [busy, setBusy] = useState<'' | 'search' | 'image' | 'report'>('')
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [undo, setUndo] = useState<Block | null>(null)
+  const [editing, setEditing] = useState<{ id: string; heading: string; note: string } | null>(null)
+  const [image, setImage] = useState<UploadedImage | null>(null)
+  const undoTimer = useRef<number | null>(null)
+
+  async function loadList() {
+    try {
+      const result = await request<{ searches: SearchSummary[] }>('/api/searches')
+      setList(result.searches)
+      return result.searches
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not load your searches.')
+      return []
+    }
+  }
+
+  async function loadReports() {
+    try {
+      const result = await request<{ reports: ReportSummary[] }>('/api/reports')
+      setReports(result.reports)
+    } catch {
+      // The report list is a convenience; the workspace still works without it.
+    }
+  }
+
+  function flushUndo() {
+    if (undoTimer.current) {
+      window.clearTimeout(undoTimer.current)
+      undoTimer.current = null
+    }
+    const pending = undo
+    setUndo(null)
+    if (pending)
+      void request(`/api/blocks/${pending.id}`, { method: 'DELETE' })
+        .then(() => loadList())
+        .catch(() => undefined)
+  }
+
+  async function loadSearch(id: string) {
+    flushUndo()
+    try {
+      const result = await request<{ search: Search }>(`/api/searches/${id}`)
+      setSearch(result.search)
+      setFields({ ...emptySearchFields, ...result.search.fields })
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not open that search.')
+    }
+  }
+
+  useEffect(() => {
+    if (!enabled) return
+    void (async () => {
+      void loadReports()
+      const searches = await loadList()
+      if (searches[0]) await loadSearch(searches[0].id)
+    })()
+    return () => {
+      if (undoTimer.current) window.clearTimeout(undoTimer.current)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [enabled])
+
+  useEffect(() => {
+    setPage(1)
+  }, [search?.id, sort])
+
+  useEffect(() => {
+    const apply = () => setPageSize(pageSizeFor(window.innerWidth, window.innerHeight))
+    window.addEventListener('resize', apply)
+    return () => window.removeEventListener('resize', apply)
+  }, [])
+
+  useEffect(() => {
+    if (!undo) return
+    const block = undo
+    undoTimer.current = window.setTimeout(() => {
+      undoTimer.current = null
+      setUndo(null)
+      void request(`/api/blocks/${block.id}`, { method: 'DELETE' })
+        .then(() => loadList())
+        .catch(() => setError('Could not delete that block. Reload to see the saved list.'))
+    }, 5000)
+    return () => {
+      if (undoTimer.current) window.clearTimeout(undoTimer.current)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [undo])
+
+  function newSearch() {
+    flushUndo()
+    setConfirmSearch(false)
+    setSearch(null)
+    setView('search')
+    setFields({ ...emptySearchFields })
+    setImage(null)
+    setNotice('')
+    setError('')
+  }
+
+  async function runSearch(event: React.FormEvent) {
+    event.preventDefault()
+    if (!enabled || busy) return
+    if (!fields.text.trim()) {
+      setError('Add a search text first.')
+      return
+    }
+    setBusy('search')
+    setError('')
+    setNotice('')
+    try {
+      const result = await request<{ search: Search; message: string }>(
+        '/api/searches',
+        jsonPost({ fields }),
+      )
+      setSearch(result.search)
+      setView('blocks')
+      setNotice(result.message)
+      await loadList()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'The search failed.')
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function runImageSearch() {
+    if (!enabled || busy || !image) {
+      setError('Choose an image first.')
+      return
+    }
+    setBusy('image')
+    setError('')
+    setNotice('')
+    try {
+      const result = await request<{ search: Search; message: string; stored: boolean }>(
+        '/api/images',
+        jsonPost({
+          fields,
+          imageBase64: image.data,
+          imageType: image.type,
+          imageName: image.name,
+        }),
+      )
+      setSearch(result.search)
+      setView('blocks')
+      setNotice(
+        result.stored
+          ? result.message
+          : `${result.message} The image was not saved because file storage is not set up.`,
+      )
+      await loadList()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'The image search failed.')
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function readFile(file: File | undefined) {
+    if (!file) return
+    setError('')
+    try {
+      const text = await readDocument(file)
+      setFields((current) => ({
+        ...current,
+        documentName: file.name,
+        documentText: text,
+      }))
+      setNotice(`Read ${text.length.toLocaleString()} characters from ${file.name}.`)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not read that file.')
+    }
+  }
+
+  async function chooseImage(file: File | undefined) {
+    if (!file) return
+    setError('')
+    try {
+      setImage(await readImage(file))
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not read that image.')
+    }
+  }
+
+  async function patchBlock(id: string, patch: Partial<Pick<Block, 'stars' | 'note' | 'heading'>>) {
+    setSearch((current) =>
+      current
+        ? {
+            ...current,
+            blocks: current.blocks.map((block) =>
+              block.id === id ? { ...block, ...patch } : block,
+            ),
+          }
+        : current,
+    )
+    try {
+      const result = await request<{ block: Block }>(
+        `/api/blocks/${id}`,
+        jsonPatch(patch),
+      )
+      setSearch((current) =>
+        current
+          ? {
+              ...current,
+              blocks: current.blocks.map((block) =>
+                block.id === id ? result.block : block,
+              ),
+            }
+          : current,
+      )
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not save that change.')
+    }
+  }
+
+  function removeBlock(block: Block) {
+    if (undo && undo.id !== block.id) flushUndo()
+    if (undoTimer.current) window.clearTimeout(undoTimer.current)
+    setSearch((current) =>
+      current
+        ? { ...current, blocks: current.blocks.filter((item) => item.id !== block.id) }
+        : current,
+    )
+    setUndo(block)
+  }
+
+  function undoDelete() {
+    if (undoTimer.current) {
+      window.clearTimeout(undoTimer.current)
+      undoTimer.current = null
+    }
+    const block = undo
+    setUndo(null)
+    if (!block) return
+    setSearch((current) =>
+      current ? { ...current, blocks: [...current.blocks, block] } : current,
+    )
+  }
+
+  async function deleteItem(blockId: string, itemId: string) {
+    try {
+      const result = await request<{ block: Block }>(
+        `/api/blocks/${blockId}/items/${itemId}`,
+        { method: 'DELETE' },
+      )
+      setSearch((current) =>
+        current
+          ? {
+              ...current,
+              blocks: current.blocks.map((block) =>
+                block.id === blockId ? result.block : block,
+              ),
+            }
+          : current,
+      )
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not remove that link.')
+    }
+  }
+
+  async function buildReport() {
+    if (!search || busy) return
+    setBusy('report')
+    setError('')
+    try {
+      const result = await request<{ report: { id: string } }>(
+        '/api/reports',
+        jsonPost({ searchId: search.id }),
+      )
+      window.location.href = `/report/${result.report.id}`
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not build the report.')
+      setBusy('')
+    }
+  }
+
+  async function deleteSearch(id: string) {
+    setConfirmSearch(false)
+    setError('')
+    try {
+      await request(`/api/searches/${id}`, { method: 'DELETE' })
+      newSearch()
+      await loadList()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not delete that search.')
+    }
+  }
+
+  async function deleteReport(id: string) {
+    setConfirmReport('')
+    setError('')
+    try {
+      await request(`/api/reports/${id}`, { method: 'DELETE' })
+      await loadReports()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not delete that report.')
+    }
+  }
+
+  function openGuide() {
+    setError('')
+    setGuideName('')
+    setGuideIds(search ? [search.id] : [])
+    setGuideOpen(true)
+  }
+
+  async function buildGuide() {
+    if (busy || !guideIds.length || !guideName.trim()) return
+    setBusy('report')
+    setError('')
+    try {
+      const result = await request<{ report: { id: string } }>(
+        '/api/reports',
+        jsonPost({ searchIds: guideIds, name: guideName.trim() }),
+      )
+      window.location.href = `/report/${result.report.id}`
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not build the guide.')
+      setBusy('')
+    }
+  }
+
+  if (!session.user) {
+    return (
+      <main>
+        <div className="intro">
+          <span className="eyebrow">Search Blocks</span>
+          <h1>
+            Rate the web.
+            <br />
+            Keep the good parts.
+          </h1>
+          <p>Sign in to keep your searches and reports.</p>
+        </div>
+        {session.mode === 'freebuff' ? (
+          <a className="button" href="/auth/freebuff/signin?returnTo=%2F">
+            Sign in with Freebuff
+          </a>
+        ) : (
+          <p className="notice">This app is still being set up. Please try again later.</p>
+        )}
+      </main>
+    )
+  }
+
+  const visible = sortBlocks(search?.blocks ?? [], sort)
+  const pages = Math.max(1, Math.ceil(visible.length / pageSize))
+  const current = Math.min(page, pages)
+  const shown = visible.slice((current - 1) * pageSize, current * pageSize)
+
+  return (
+    <main className="app">
+      {session.mode === 'local' && (
+        <p className="notice">Local preview. Published projects use your Freebuff account.</p>
+      )}
+      {!canSearch && (
+        <p className="notice">
+          Web search needs a key. Open Settings and add your Exa key.
+        </p>
+      )}
+      {error && (
+        <p role="alert" className="error">
+          {error}
+        </p>
+      )}
+      {notice && <p className="notice">{notice}</p>}
+
+      <div className="view-tabs" role="tablist" aria-label="Workspace view">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={view === 'search'}
+          onClick={() => setView('search')}
+        >
+          Search
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={view === 'blocks'}
+          onClick={() => setView('blocks')}
+        >
+          Blocks
+        </button>
+      </div>
+
+      <div className={`workspace view-${view}`}>
+        <aside className="panel fields-panel">
+          <div className="panel-heading">
+            <h2>Search fields</h2>
+            <label className="inline find-kind">
+              <span>Find</span>
+              <select
+                value={fields.kind ?? 'web'}
+                onChange={(event) =>
+                  setFields((current) => ({
+                    ...current,
+                    kind: event.target.value as SearchKind,
+                  }))
+                }
+              >
+                <option value="web">Web pages</option>
+                <option value="images">Images</option>
+                <option value="videos">Videos</option>
+                <option value="maps">Maps</option>
+              </select>
+            </label>
+          </div>
+          <form onSubmit={runSearch} className="fields">
+            <label className="field">
+              <span>Text</span>
+              <textarea
+                rows={2}
+                maxLength={500}
+                value={fields.text}
+                disabled={!enabled || busy !== ''}
+                onChange={(event) =>
+                  setFields((current) => ({ ...current, text: event.target.value }))
+                }
+                placeholder="What do you want to find?"
+              />
+            </label>
+            <button
+              type="button"
+              className="link more-toggle"
+              aria-expanded={moreFields}
+              onClick={() => setMoreFields((open) => !open)}
+            >
+              {moreFields ? 'Fewer fields' : 'More fields…'}
+            </button>
+            <div className={moreFields ? 'more-fields open' : 'more-fields'}>
+            {fields.kind !== 'web' && <p className="hint">{kindHint[fields.kind]}</p>}
+            <div className="row">
+              <label className="field">
+                <span>Names</span>
+                <input
+                  value={fields.names}
+                  maxLength={200}
+                  onChange={(event) =>
+                    setFields((current) => ({ ...current, names: event.target.value }))
+                  }
+                  placeholder="People or companies"
+                />
+              </label>
+              <label className="field">
+                <span>Locations</span>
+                <input
+                  value={fields.location}
+                  maxLength={200}
+                  onChange={(event) =>
+                    setFields((current) => ({ ...current, location: event.target.value }))
+                  }
+                  placeholder="Cities, countries"
+                />
+              </label>
+            </div>
+            <div className="row">
+              <label className="field">
+                <span>Include keywords</span>
+                <input
+                  value={fields.include}
+                  maxLength={200}
+                  onChange={(event) =>
+                    setFields((current) => ({ ...current, include: event.target.value }))
+                  }
+                  placeholder="comma, separated"
+                />
+              </label>
+              <label className="field">
+                <span>Ignore keywords</span>
+                <input
+                  value={fields.exclude}
+                  maxLength={200}
+                  onChange={(event) =>
+                    setFields((current) => ({ ...current, exclude: event.target.value }))
+                  }
+                  placeholder="comma, separated"
+                />
+              </label>
+            </div>
+            <div className="row">
+              <label className="field">
+                <span>From</span>
+                <input
+                  type="date"
+                  value={fields.from}
+                  onChange={(event) =>
+                    setFields((current) => ({ ...current, from: event.target.value }))
+                  }
+                />
+              </label>
+              <label className="field">
+                <span>To</span>
+                <input
+                  type="date"
+                  value={fields.to}
+                  onChange={(event) =>
+                    setFields((current) => ({ ...current, to: event.target.value }))
+                  }
+                />
+              </label>
+              <label className="field small">
+                <span>Results</span>
+                <select
+                  value={fields.count}
+                  onChange={(event) =>
+                    setFields((current) => ({
+                      ...current,
+                      count: Number(event.target.value),
+                    }))
+                  }
+                >
+                  {[5, 10, 15, 20, 25].map((count) => (
+                    <option key={count} value={count}>
+                      {count}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            <div className="uploads">
+              <label className="file">
+                <span>Document (PDF, DOCX, TXT)</span>
+                <input
+                  type="file"
+                  accept=".pdf,.docx,.txt,application/pdf,text/plain"
+                  onChange={(event) => void readFile(event.target.files?.[0])}
+                />
+              </label>
+              {fields.documentName && (
+                <p className="hint">
+                  {fields.documentName} · {fields.documentText.length.toLocaleString()} characters
+                  <button
+                    type="button"
+                    className="link"
+                    onClick={() =>
+                      setFields((current) => ({
+                        ...current,
+                        documentName: '',
+                        documentText: '',
+                      }))
+                    }
+                  >
+                    Remove
+                  </button>
+                </p>
+              )}
+              <label className="file">
+                <span>Image (Google Vision)</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={(event) => void chooseImage(event.target.files?.[0])}
+                />
+              </label>
+              <p className="hint">
+                Vision finds pages that use the image. It does not search what the photo shows.
+              </p>
+              {!canImage && (
+                <p className="hint warn">
+                  Image search needs a Google Vision key in Settings.
+                </p>
+              )}
+              {image && (
+                <div className="image-preview">
+                  <img src={image.data} alt={image.name} />
+                  <div>
+                    <p>{image.name}</p>
+                    <button type="button" className="link" onClick={() => setImage(null)}>
+                      Remove
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+            </div>
+
+            <div className="actions">
+              <button disabled={!enabled || busy !== '' || !fields.text.trim()}>
+                {busy === 'search' ? 'Searching…' : 'Search web'}
+              </button>
+              <button
+                type="button"
+                className="secondary"
+                disabled={!enabled || busy !== '' || !image || !canImage}
+                onClick={() => void runImageSearch()}
+              >
+                {busy === 'image' ? 'Searching image…' : 'Search with image'}
+              </button>
+            </div>
+          </form>
+        </aside>
+
+        <section className="panel blocks">
+          <div className="blocks-top">
+            <div className="saved">
+              <label className="inline">
+                <span>Saved</span>
+                <select
+                  value={search?.id ?? ''}
+                  onChange={(event) => {
+                    if (event.target.value) void loadSearch(event.target.value)
+                  }}
+                >
+                  <option value="">New search</option>
+                  {list.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name} ({item.blockCount})
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button type="button" className="link" onClick={newSearch}>
+                Clear
+              </button>
+              {search &&
+                (confirmSearch ? (
+                  <span className="confirm">
+                    Delete this search?
+                    <button
+                      type="button"
+                      className="link danger"
+                      onClick={() => void deleteSearch(search.id)}
+                    >
+                      Delete
+                    </button>
+                    <button type="button" className="link" onClick={() => setConfirmSearch(false)}>
+                      Keep
+                    </button>
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    className="link danger"
+                    onClick={() => setConfirmSearch(true)}
+                  >
+                    Delete
+                  </button>
+                ))}
+            </div>
+            <div className="toolbar">
+              <label className="inline">
+                <span>Sort</span>
+                <select value={sort} onChange={(event) => setSort(event.target.value as Sort)}>
+                  <option value="stars">Stars</option>
+                  <option value="newest">Newest</option>
+                  <option value="unrated">Unrated first</option>
+                </select>
+              </label>
+              <button type="button" className="quiet" onClick={() => setReportsOpen(true)}>
+                Reports ({reports.length})
+              </button>
+            </div>
+          </div>
+
+          <div className="report-bar">
+            <span>
+              {search
+                ? `${search.blocks.length} ${search.blocks.length === 1 ? 'block' : 'blocks'} · ${search.blocks.filter((block) => block.stars > 0).length} rated`
+                : 'Start a search to make blocks.'}
+            </span>
+            <div>
+              <button
+                type="button"
+                className="secondary"
+                disabled={!list.length || busy !== ''}
+                onClick={openGuide}
+              >
+                Build guide
+              </button>
+              <button
+                type="button"
+                disabled={!search || busy !== '' || !search.blocks.length}
+                onClick={() => void buildReport()}
+              >
+                {busy === 'report' ? 'Building…' : 'Build report'}
+              </button>
+            </div>
+          </div>
+
+          {visible.length > pageSize && (
+            <div className="pager">
+              <button
+                type="button"
+                className="quiet"
+                disabled={current === 1}
+                onClick={() => setPage(current - 1)}
+              >
+                ← Previous
+              </button>
+              <span>
+                Page {current} of {pages}
+              </span>
+              <button
+                type="button"
+                className="quiet"
+                disabled={current === pages}
+                onClick={() => setPage(current + 1)}
+              >
+                Next →
+              </button>
+            </div>
+          )}
+
+          {!search ? (
+            <div className="empty">
+              <span aria-hidden="true">✳</span>
+              <h3>No blocks yet.</h3>
+              <p>Fill the fields and run a search.</p>
+            </div>
+          ) : !visible.length ? (
+            <div className="empty">
+              <span aria-hidden="true">✳</span>
+              <h3>No blocks.</h3>
+              <p>Try wider fields or fewer keywords.</p>
+            </div>
+          ) : (
+            <ul className="block-list">
+              {shown.map((block) => (
+                <li key={block.id} className="block">
+                  <div className="block-head">
+                    <div>
+                      <a
+                        className="block-title"
+                        href={block.url}
+                        target="_blank"
+                        rel="noreferrer noopener"
+                      >
+                        {block.heading}
+                      </a>
+                      <a
+                        className="source"
+                        href={block.url}
+                        target="_blank"
+                        rel="noreferrer noopener"
+                      >
+                        {block.sourceName} ↗
+                      </a>
+                    </div>
+                    <div className="stars" role="group" aria-label="Relevance">
+                      {[1, 2, 3, 4, 5].map((value) => (
+                        <button
+                          key={value}
+                          type="button"
+                          className={value <= block.stars ? 'star on' : 'star'}
+                          aria-label={`${value} ${value === 1 ? 'star' : 'stars'}`}
+                          aria-pressed={value <= block.stars}
+                          onClick={() =>
+                            void patchBlock(block.id, {
+                              stars: block.stars === value ? value - 1 : value,
+                            })
+                          }
+                        >
+                          ★
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        className="link tiny"
+                        onClick={() => void patchBlock(block.id, { stars: 0 })}
+                      >
+                        Clear
+                      </button>
+                    </div>
+                  </div>
+
+                  <ul className="items">
+                    {block.items.map((item) => (
+                      <li key={item.id}>
+                        <div className="item-head">
+                          {item.url === block.url ? (
+                            <span className="item-title">{shortDate(item.publishedAt)}</span>
+                          ) : (
+                            <>
+                              <a href={item.url} target="_blank" rel="noreferrer noopener">
+                                {item.title}
+                              </a>
+                              <span className="item-title">{shortDate(item.publishedAt)}</span>
+                            </>
+                          )}
+                        </div>
+                        {item.snippet && <p className="snippet">{item.snippet}</p>}
+                        {block.items.length > 1 && (
+                          <button
+                            type="button"
+                            className="link tiny"
+                            onClick={() => void deleteItem(block.id, item.id)}
+                          >
+                            Remove link
+                          </button>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+
+                  {block.note && <p className="note">{block.note}</p>}
+
+                  {editing?.id === block.id ? (
+                    <div className="inline-editor">
+                      <label className="field">
+                        <span>Heading</span>
+                        <input
+                          value={editing.heading}
+                          maxLength={300}
+                          onChange={(event) =>
+                            setEditing({ ...editing, heading: event.target.value })
+                          }
+                        />
+                      </label>
+                      <label className="field">
+                        <span>Note</span>
+                        <textarea
+                          rows={3}
+                          maxLength={2000}
+                          value={editing.note}
+                          onChange={(event) =>
+                            setEditing({ ...editing, note: event.target.value })
+                          }
+                        />
+                      </label>
+                      <div className="actions">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void patchBlock(block.id, {
+                              heading: editing.heading,
+                              note: editing.note,
+                            })
+                            setEditing(null)
+                          }}
+                        >
+                          Save
+                        </button>
+                        <button type="button" className="quiet" onClick={() => setEditing(null)}>
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
+
+                  <div className="block-actions">
+                    <button
+                      type="button"
+                      className="link"
+                      onClick={() =>
+                        setEditing({ id: block.id, heading: block.heading, note: block.note })
+                      }
+                    >
+                      Edit
+                    </button>
+                    <button type="button" className="link danger" onClick={() => removeBlock(block)}>
+                      Delete
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      </div>
+
+      {guideOpen && (
+        <div className="sheet" role="dialog" aria-modal="true" aria-label="Build a guide">
+          <div className="sheet-card">
+            <h2>Build a guide</h2>
+            <p className="hint">
+              A guide puts the rated blocks from the searches you tick into one PDF.
+            </p>
+            <label className="field">
+              <span>Title</span>
+              <input
+                value={guideName}
+                maxLength={160}
+                onChange={(event) => setGuideName(event.target.value)}
+                placeholder="Mushrooms in Alaska"
+              />
+            </label>
+            <ul className="check-list">
+              {list.map((item) => (
+                <li key={item.id}>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={guideIds.includes(item.id)}
+                      onChange={(event) =>
+                        setGuideIds((ids) =>
+                          event.target.checked
+                            ? [...ids, item.id]
+                            : ids.filter((id) => id !== item.id),
+                        )
+                      }
+                    />
+                    <span>
+                      {item.name} · {item.ratedCount} rated
+                    </span>
+                  </label>
+                </li>
+              ))}
+            </ul>
+            {error && (
+              <p role="alert" className="error">
+                {error}
+              </p>
+            )}
+            <div className="actions">
+              <button
+                type="button"
+                disabled={!guideName.trim() || !guideIds.length || busy !== ''}
+                onClick={() => void buildGuide()}
+              >
+                {busy === 'report' ? 'Building…' : 'Build guide'}
+              </button>
+              <button type="button" className="secondary" onClick={() => setGuideOpen(false)}>
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {reportsOpen && (
+        <div className="sheet" role="dialog" aria-modal="true" aria-label="Saved reports">
+          <div className="sheet-card">
+            <h2>Saved reports</h2>
+            {reports.length ? (
+              <ul className="report-list">
+                {reports.map((report) => (
+                  <li key={report.id}>
+                    <a href={`/report/${report.id}`}>{report.name}</a>
+                    <span>
+                      {new Date(report.createdAt).toLocaleDateString()} · {report.blockCount}{' '}
+                      {report.blockCount === 1 ? 'block' : 'blocks'}
+                    </span>
+                    {confirmReport === report.id ? (
+                      <span className="confirm">
+                        Delete?
+                        <button
+                          type="button"
+                          className="link danger"
+                          onClick={() => void deleteReport(report.id)}
+                        >
+                          Delete
+                        </button>
+                        <button type="button" className="link" onClick={() => setConfirmReport('')}>
+                          Keep
+                        </button>
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="link danger"
+                        onClick={() => setConfirmReport(report.id)}
+                      >
+                        Delete
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="hint">No reports yet. Rate some blocks, then press Build report.</p>
+            )}
+            {error && (
+              <p role="alert" className="error">
+                {error}
+              </p>
+            )}
+            <div className="actions">
+              <button type="button" onClick={() => setReportsOpen(false)}>
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {undo && (
+        <div className="undo-bar" role="status">
+          <span>Block removed.</span>
+          <button type="button" onClick={undoDelete}>
+            Undo
+          </button>
+        </div>
+      )}
+
+    </main>
+  )
+}
