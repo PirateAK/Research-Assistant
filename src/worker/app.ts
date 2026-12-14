@@ -826,9 +826,10 @@ export function createApp(
           type,
           now,
         ),
+      // A photo must not move the block in the list, so updated_at stays.
       db
-        .prepare('UPDATE blocks SET image_id = ?, updated_at = ? WHERE id = ? AND owner_sub = ?')
-        .bind(id, now, blockId, owner),
+        .prepare('UPDATE blocks SET image_id = ? WHERE id = ? AND owner_sub = ?')
+        .bind(id, blockId, owner),
     ])
     const older = previous.results.filter((row) => row.id !== id)
     if (older.length) {
@@ -865,10 +866,8 @@ export function createApp(
         .prepare('DELETE FROM block_images WHERE block_id = ? AND owner_sub = ?')
         .bind(blockId, owner),
       db
-        .prepare(
-          'UPDATE blocks SET image_id = NULL, updated_at = ? WHERE id = ? AND owner_sub = ?',
-        )
-        .bind(Date.now(), blockId, owner),
+        .prepare('UPDATE blocks SET image_id = NULL WHERE id = ? AND owner_sub = ?')
+        .bind(blockId, owner),
     ])
     if (c.env.FILES && rows.results.length)
       await c.env.FILES.delete(

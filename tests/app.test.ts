@@ -633,7 +633,7 @@ test('a photo from the computer is saved with the block', async () => {
   ]
   const created = (await (
     await call('/api/searches', 'alice', 'POST', { fields })
-  ).json()) as { search: { blocks: { id: string }[] } }
+  ).json()) as { search: { blocks: { id: string; updatedAt: number }[] } }
   const block = created.search.blocks[0]!
   const png =
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
@@ -644,8 +644,12 @@ test('a photo from the computer is saved with the block', async () => {
     alt: 'dot.png',
   })
   expect(saved.status).toBe(200)
-  const body = (await saved.json()) as { block: { image: { id: string } | null } }
+  const body = (await saved.json()) as {
+    block: { image: { id: string } | null; updatedAt: number }
+  }
   expect(body.block.image).not.toBeNull()
+  // A photo must not move the block in the list.
+  expect(body.block.updatedAt).toBe(block.updatedAt)
 
   const served = await call(`/api/images/${body.block.image!.id}`, 'alice')
   expect(served.status).toBe(200)
