@@ -93,10 +93,16 @@ Vision finds where an image appears; it does not search the subject of a photo.
 An invite goes to `/api/invite`, which sends one short email with the app link
 from `MAIL_FROM`. No search, block or report is shared by that email.
 
-**Find** above the text box picks what to look for: **Web pages**, **Images**,
-**Videos** or **Maps**. Images, videos and maps add those words to the query,
-for example "images of Auckland harbour". The results are web pages, not image
-files. A report made from such a search says "Find: images" (or videos, maps).
+**Find** above the text box picks what to look for.
+
+- **Web pages** uses Exa and needs a key.
+- **Images** uses Openverse and returns openly licensed photos.
+- **Videos** uses the Internet Archive and returns free films.
+- **Maps** uses OpenStreetMap and returns places, each with a map link.
+
+The last three are free and need no key. Each photo, film or place becomes one
+block. An image block keeps its photo, so the report shows it with the source
+under it. The report says "Find: images" (or videos, maps).
 
 ## Photos in a block
 

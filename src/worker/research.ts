@@ -1,10 +1,13 @@
 import type { Block, Report, Search, SearchFields, SearchKind } from '../shared/types'
+import type { MediaItem } from './media'
 import type { VisionResult, WebResult } from './providers'
 
 export type BlockSeed = {
   sourceName: string
   url: string
   heading: string
+  /** A photo that belongs with the block, for image searches. */
+  imageUrl?: string
   items: {
     title: string
     url: string
@@ -46,6 +49,46 @@ export function buildQuery(fields: SearchFields): string {
       exclude.map((term) => (term.includes(' ') ? `-"${term}"` : `-${term}`)).join(' '),
     )
   return parts.join('\n').slice(0, 2000)
+}
+
+/** The search words only, with no words for a kind. */
+export function plainQuery(fields: SearchFields): string {
+  return [fields.text, fields.names, fields.location]
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .join(' ')
+    .slice(0, 500)
+}
+
+/** Apply the include and ignore words to photo, film and place blocks. */
+export function filterSeeds(seeds: BlockSeed[], fields: SearchFields): BlockSeed[] {
+  const include = splitTerms(fields.include).map((term) => term.toLowerCase())
+  const exclude = splitTerms(fields.exclude).map((term) => term.toLowerCase())
+  if (!include.length && !exclude.length) return seeds
+  return seeds.filter((seed) => {
+    const text = `${seed.heading}\n${seed.items.map((item) => item.snippet).join(' ')}`.toLowerCase()
+    if (exclude.some((term) => text.includes(term))) return false
+    if (include.length && !include.some((term) => text.includes(term))) return false
+    return true
+  })
+}
+
+/** One block per photo, film or place. */
+export function blocksFromMedia(items: MediaItem[]): BlockSeed[] {
+  return items.map((item) => ({
+    sourceName: item.sourceName,
+    url: item.pageUrl,
+    heading: item.title.slice(0, 300),
+    imageUrl: item.imageUrl,
+    items: [
+      {
+        title: item.title.slice(0, 300),
+        url: item.itemUrl,
+        snippet: item.snippet.slice(0, 1200),
+        publishedAt: null,
+      },
+    ],
+  }))
 }
 
 export function filterResults(

@@ -26,13 +26,17 @@ import {
   type SummaryRow,
 } from './db'
 import { imagesFromHtml, titleFromHtml } from './page'
-import { ProviderError, realProviders, type Providers, type WebResult } from './providers'
+import { ProviderError, realProviders, type Providers } from './providers'
+import { searchMedia } from './media'
 import {
+  blocksFromMedia,
   blocksFromResults,
   blocksFromVision,
   buildQuery,
   filterResults,
+  filterSeeds,
   inviteHtml,
+  plainQuery,
   reportFromSearch,
   type BlockSeed,
 } from './research'
@@ -172,10 +176,12 @@ async function insertBlocks(
   seeds: BlockSeed[],
   query: string,
   now: number,
-): Promise<void> {
+): Promise<string[]> {
   const statements: D1PreparedStatement[] = []
+  const ids: string[] = []
   seeds.forEach((seed, position) => {
     const blockId = crypto.randomUUID()
+    ids.push(blockId)
     statements.push(
       db
         .prepare(
@@ -217,6 +223,66 @@ async function insertBlocks(
     })
   })
   if (statements.length) await db.batch(statements)
+  return ids
+}
+
+/** Save the photos an image search found, so the blocks show them at once. */
+async function attachPhotos(
+  env: Env,
+  db: D1Database,
+  owner: string,
+  seeds: BlockSeed[],
+  ids: string[],
+): Promise<void> {
+  if (!env.FILES) return
+  await Promise.allSettled(
+    seeds.slice(0, 12).map(async (seed, index) => {
+      const blockId = ids[index]
+      if (!blockId || !seed.imageUrl) return
+      try {
+        const response = await fetch(seed.imageUrl, {
+          headers: { accept: 'image/avif,image/webp,image/png,image/*;q=0.8' },
+          signal: AbortSignal.timeout(9000),
+        })
+        if (!response.ok) return
+        const type = (response.headers.get('content-type') ?? '')
+          .split(';')[0]!
+          .trim()
+          .toLowerCase()
+        if (!type.startsWith('image/')) return
+        if (Number(response.headers.get('content-length') ?? '0') > 6_000_000)
+          return
+        const bytes = await response.arrayBuffer()
+        if (bytes.byteLength > 6_000_000) return
+        const imageId = crypto.randomUUID()
+        await env.FILES!.put(`block-image/${imageId}`, bytes, {
+          httpMetadata: { contentType: type },
+        })
+        await db.batch([
+          db
+            .prepare(
+              `INSERT INTO block_images (id, block_id, owner_sub, source_url, source_name, alt, content_type, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            )
+            .bind(
+              imageId,
+              blockId,
+              owner,
+              seed.url,
+              seed.sourceName,
+              seed.heading.slice(0, 200),
+              type,
+              Date.now(),
+            ),
+          db
+            .prepare('UPDATE blocks SET image_id = ? WHERE id = ? AND owner_sub = ?')
+            .bind(imageId, blockId, owner),
+        ])
+      } catch {
+        // A photo that fails to load only leaves its block without a picture.
+      }
+    }),
+  )
 }
 
 async function loadSearch(
@@ -405,21 +471,32 @@ export function createApp(
         { error: 'Add a search text of up to 500 characters and check the dates.' },
         400,
       )
+    const kind = fields.kind ?? 'web'
     const keyed = requestEnv(c.req.raw, c.env, c.get('user'))
-    if (!keyed.EXA_API_KEY && ownerGuard(c.env)) return keyError(c, 'search')
+    // Photos, films and places come from free sources, so they need no key.
+    if (kind === 'web' && !keyed.EXA_API_KEY && ownerGuard(c.env))
+      return keyError(c, 'search')
     const providers = providersFor(keyed)
-    const query = buildQuery(fields)
-    let results: WebResult[]
+    const query = kind === 'web' ? buildQuery(fields) : plainQuery(fields)
+    if (!query) return c.json({ error: 'Add a search text first.' }, 400)
+    let seeds: BlockSeed[]
     try {
-      results = await providers.search(query, {
-        count: fields.count,
-        from: fields.from,
-        to: fields.to,
-      })
+      if (kind === 'web') {
+        const results = await providers.search(query, {
+          count: fields.count,
+          from: fields.from,
+          to: fields.to,
+        })
+        seeds = blocksFromResults(filterResults(results, fields))
+      } else {
+        seeds = filterSeeds(
+          blocksFromMedia(await searchMedia(kind, query, fields.count)),
+          fields,
+        )
+      }
     } catch (error) {
       return providerFailure(c, error)
     }
-    const kept = filterResults(results, fields)
     const now = Date.now()
     const id = crypto.randomUUID()
     const owner = c.get('user').sub
@@ -431,14 +508,26 @@ export function createApp(
       )
       .bind(id, owner, fields.text.slice(0, 120), JSON.stringify(fields), now, now)
       .run()
-    await insertBlocks(db, owner, id, blocksFromResults(kept), query, now)
+    const blockIds = await insertBlocks(db, owner, id, seeds, query, now)
+    if (kind === 'images') await attachPhotos(c.env, db, owner, seeds, blockIds)
     const search = await loadSearch(db, owner, id)
+    const noun =
+      kind === 'images'
+        ? 'image'
+        : kind === 'videos'
+          ? 'film'
+          : kind === 'maps'
+            ? 'place'
+            : 'source'
+    const plural = noun === 'place' ? 'places' : `${noun}s`
     return c.json(
       {
         search,
-        message: kept.length
-          ? `Found ${kept.length} ${kept.length === 1 ? 'source' : 'sources'}.`
-          : 'No results matched your text and keywords. Try wider fields.',
+        message: seeds.length
+          ? `Found ${seeds.length} ${seeds.length === 1 ? noun : plural}.`
+          : kind === 'web'
+            ? 'No results matched your text and keywords. Try wider fields.'
+            : `No ${plural} found. Try other words.`,
       },
       201,
     )

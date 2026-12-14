@@ -17,9 +17,9 @@ type Sort = 'stars' | 'newest' | 'unrated'
 
 const kindHint: Record<SearchKind, string> = {
   web: '',
-  images: 'Finds pages with images. Pick one photo for each block.',
-  videos: 'Finds pages with videos or clips.',
-  maps: 'Finds map pages for a place.',
+  images: 'Finds openly licensed photos. Each photo becomes a block.',
+  videos: 'Finds free films from the Internet Archive.',
+  maps: 'Finds places on OpenStreetMap.',
 }
 
 /** Pick a page size that fits the window, so the list needs no scroll. */
@@ -854,7 +854,11 @@ export function Workspace({
 
             <div className="actions">
               <button disabled={!enabled || busy !== '' || !fields.text.trim()}>
-                {busy === 'search' ? 'Searching…' : 'Search web'}
+                {busy === 'search'
+                  ? 'Searching…'
+                  : fields.kind && fields.kind !== 'web'
+                    ? `Search ${fields.kind}`
+                    : 'Search web'}
               </button>
               <button
                 type="button"

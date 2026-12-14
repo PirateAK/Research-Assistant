@@ -3,6 +3,7 @@ import { Miniflare } from 'miniflare'
 import { createApp } from '../src/worker/app'
 import { buildQuery } from '../src/worker/research'
 import { imagesFromHtml } from '../src/worker/page'
+import { parseArchive, parseNominatim, parseOpenverse } from '../src/worker/media'
 import { emptySearchFields } from '../src/shared/types'
 import { currentUser, isOwner, type Env } from '../src/worker/auth'
 import type { Providers, WebResult } from '../src/worker/providers'
@@ -654,4 +655,41 @@ test('a photo from the computer is saved with the block', async () => {
   const served = await call(`/api/images/${body.block.image!.id}`, 'alice')
   expect(served.status).toBe(200)
   expect(served.headers.get('content-type')).toBe('image/png')
+})
+
+test('photos, films and places are read from their answers', () => {
+  const photos = parseOpenverse({
+    results: [
+      {
+        title: 'Kelp forest',
+        url: 'https://img.example/kelp.jpg',
+        foreign_landing_url: 'https://site.example/kelp',
+        creator: 'Ana',
+        license: 'by',
+        source: 'flickr',
+      },
+    ],
+  })
+  expect(photos).toHaveLength(1)
+  expect(photos[0]!.pageUrl).toBe('https://site.example/kelp')
+  expect(photos[0]!.imageUrl).toBe('https://img.example/kelp.jpg')
+  expect(photos[0]!.snippet).toContain('Licence BY')
+
+  const films = parseArchive({
+    response: {
+      docs: [
+        { identifier: 'film-1', title: 'Harbour film', year: '1974', description: 'A film.' },
+      ],
+    },
+  })
+  expect(films).toHaveLength(1)
+  expect(films[0]!.pageUrl).toBe('https://archive.org/details/film-1')
+  expect(films[0]!.snippet).toContain('1974')
+
+  const places = parseNominatim([
+    { display_name: 'Auckland, New Zealand', lat: '-36.85', lon: '174.76', type: 'city' },
+  ])
+  expect(places[0]!.title).toBe('Auckland, New Zealand')
+  expect(places[0]!.pageUrl).toContain('mlat=-36.85')
+  expect(places[0]!.snippet).toContain('OpenStreetMap')
 })

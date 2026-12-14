@@ -1,0 +1,179 @@
+import { ProviderError } from './providers'
+import type { SearchKind } from '../shared/types'
+
+/** One photo, film or place that a kind search returns. */
+export type MediaItem = {
+  title: string
+  pageUrl: string
+  itemUrl: string
+  snippet: string
+  sourceName: string
+  imageUrl?: string
+}
+
+type Json = unknown
+
+const clean = (value: unknown, max = 400): string =>
+  typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, max) : ''
+
+const text = (value: unknown, max = 400): string => {
+  if (Array.isArray(value)) return clean(value.filter((part) => typeof part === 'string').join(' '), max)
+  return clean(value, max)
+}
+
+const rows = (value: unknown): unknown[] => (Array.isArray(value) ? value : [])
+
+const record = (value: unknown): Record<string, unknown> =>
+  value && typeof value === 'object' ? (value as Record<string, unknown>) : {}
+
+const web = (value: string): boolean => /^https?:\/\//i.test(value)
+
+const hostOf = (value: string): string => {
+  try {
+    return new URL(value).hostname.replace(/^www\./, '') || 'Source'
+  } catch {
+    return 'Source'
+  }
+}
+
+/** Openverse: openly licensed photos and pictures, no key needed. */
+export function parseOpenverse(json: Json, limit = 20): MediaItem[] {
+  const items: MediaItem[] = []
+  for (const raw of rows(record(json).results)) {
+    const row = record(raw)
+    const image = clean(row.url, 2000)
+    const page = clean(row.foreign_landing_url, 2000) || image
+    if (!web(image) || !web(page)) continue
+    const creator = clean(row.creator, 120)
+    const licence = clean(row.license, 40).toUpperCase()
+    const source = clean(row.source, 80)
+    items.push({
+      title: clean(row.title, 300) || creator || 'Photo',
+      pageUrl: page,
+      itemUrl: image,
+      snippet: [
+        creator ? `Photo by ${creator}` : 'Openly licensed photo',
+        licence ? `Licence ${licence}` : '',
+        source ? `from ${source}` : '',
+      ]
+        .filter(Boolean)
+        .join(' · '),
+      sourceName: hostOf(page),
+      imageUrl: image,
+    })
+    if (items.length >= limit) break
+  }
+  return items
+}
+
+/** Internet Archive: films and clips that are free to watch. */
+export function parseArchive(json: Json, limit = 20): MediaItem[] {
+  const items: MediaItem[] = []
+  for (const raw of rows(record(record(json).response).docs)) {
+    const row = record(raw)
+    const id = clean(row.identifier, 200)
+    if (!id) continue
+    const page = `https://archive.org/details/${encodeURIComponent(id)}`
+    const year = clean(row.year, 20)
+    items.push({
+      title: text(row.title, 300) || 'Archive film',
+      pageUrl: page,
+      itemUrl: page,
+      snippet: [year, text(row.description, 600)].filter(Boolean).join(' · '),
+      sourceName: 'archive.org',
+    })
+    if (items.length >= limit) break
+  }
+  return items
+}
+
+/** OpenStreetMap places by name, with a map link for each one. */
+export function parseNominatim(json: Json, limit = 20): MediaItem[] {
+  const items: MediaItem[] = []
+  for (const raw of rows(json)) {
+    const row = record(raw)
+    const name = clean(row.display_name, 400)
+    const lat = clean(row.lat, 30)
+    const lon = clean(row.lon, 30)
+    if (!name || !lat || !lon) continue
+    const page = `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=15/${lat}/${lon}`
+    const type = clean(row.type, 60)
+    // Two parts of the address tell two places with the same name apart.
+    const shortName = name
+      .split(',')
+      .slice(0, 2)
+      .map((part) => part.trim())
+      .filter(Boolean)
+      .join(', ')
+    items.push({
+      title: shortName || name,
+      pageUrl: page,
+      itemUrl: page,
+      snippet: [type, name, `${lat}, ${lon}`, 'Data © OpenStreetMap'].filter(Boolean).join(' · '),
+      sourceName: 'openstreetmap.org',
+    })
+    if (items.length >= limit) break
+  }
+  return items
+}
+
+const TIMEOUT = 9000
+
+async function getJson(url: string, headers: Record<string, string>, name: string): Promise<Json> {
+  let response: Response
+  try {
+    response = await fetch(url, {
+      headers,
+      signal: AbortSignal.timeout(TIMEOUT),
+    })
+  } catch {
+    throw new ProviderError(`The ${name} search did not answer. Try again.`)
+  }
+  if (!response.ok)
+    throw new ProviderError(
+      response.status === 429
+        ? `The ${name} search is busy. Wait a minute and try again.`
+        : `The ${name} search failed (${response.status}). Try again.`,
+    )
+  try {
+    return (await response.json()) as Json
+  } catch {
+    throw new ProviderError(`The ${name} search sent an answer this app cannot read.`)
+  }
+}
+
+export async function searchMedia(
+  kind: Exclude<SearchKind, 'web'>,
+  query: string,
+  count: number,
+): Promise<MediaItem[]> {
+  const limit = Math.max(1, Math.min(20, count))
+  if (kind === 'images') {
+    const url = `https://api.openverse.org/v1/images/?q=${encodeURIComponent(query)}&page_size=${limit}&mature=false`
+    return parseOpenverse(
+      await getJson(url, { accept: 'application/json' }, 'photo'),
+      limit,
+    )
+  }
+  if (kind === 'videos') {
+    const search = `${query} AND mediatype:(movies)`
+    const url = `https://archive.org/advancedsearch.php?q=${encodeURIComponent(search)}&fl[]=identifier&fl[]=title&fl[]=description&fl[]=year&rows=${limit}&page=1&output=json`
+    return parseArchive(
+      await getJson(url, { accept: 'application/json' }, 'film'),
+      limit,
+    )
+  }
+  const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(query)}&format=jsonv2&limit=${limit}&addressdetails=0`
+  return parseNominatim(
+    await getJson(
+      url,
+      {
+        accept: 'application/json',
+        // Nominatim asks for a name and a way to make contact.
+        'user-agent': 'SearchBlocks/1.0 (student research tool)',
+      },
+      'place',
+    ),
+    limit,
+  )
+}
