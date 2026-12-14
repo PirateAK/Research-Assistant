@@ -41,6 +41,63 @@ const sortBlocks = (blocks: Block[], sort: Sort): Block[] => {
   return copy
 }
 
+/** Photos found for a block, kept in this browser for a while. */
+const PHOTO_KEEP_MS = 7 * 24 * 60 * 60 * 1000
+const PHOTO_FRESH_MS = 10 * 60 * 1000
+const photoKey = (blockId: string) => `search-blocks-photos:${blockId}`
+
+type PhotoList = { at: number; images: { url: string; alt: string }[] }
+
+function readPhotoList(blockId: string): PhotoList | null {
+  try {
+    const raw = localStorage.getItem(photoKey(blockId))
+    if (!raw) return null
+    const value = JSON.parse(raw) as { at?: unknown; images?: unknown }
+    if (typeof value.at !== 'number' || !Array.isArray(value.images)) return null
+    if (Date.now() - value.at > PHOTO_KEEP_MS) {
+      localStorage.removeItem(photoKey(blockId))
+      return null
+    }
+    const images = value.images
+      .filter(
+        (image): image is { url: string; alt?: unknown } =>
+          !!image &&
+          typeof image === 'object' &&
+          typeof (image as { url?: unknown }).url === 'string',
+      )
+      .map((image) => ({
+        url: image.url,
+        alt: typeof image.alt === 'string' ? image.alt : '',
+      }))
+    return { at: value.at, images }
+  } catch {
+    return null
+  }
+}
+
+function writePhotoList(blockId: string, images: { url: string; alt: string }[]) {
+  try {
+    localStorage.setItem(photoKey(blockId), JSON.stringify({ at: Date.now(), images }))
+  } catch {
+    // A full or blocked storage space must not stop the strip.
+  }
+}
+
+/** Remove lists older than the keep time, so the space is not wasted. */
+function tidyPhotoLists() {
+  try {
+    for (let index = localStorage.length - 1; index >= 0; index -= 1) {
+      const key = localStorage.key(index)
+      if (!key?.startsWith('search-blocks-photos:')) continue
+      const value = JSON.parse(localStorage.getItem(key) ?? '{}') as { at?: unknown }
+      if (typeof value.at !== 'number' || Date.now() - value.at > PHOTO_KEEP_MS)
+        localStorage.removeItem(key)
+    }
+  } catch {
+    // Ignore a storage that cannot be read.
+  }
+}
+
 const shortDate = (value: number | null) =>
   value === null
     ? ''
@@ -95,9 +152,7 @@ export function Workspace({
   const [pasteUrl, setPasteUrl] = useState('')
   const undoTimer = useRef<number | null>(null)
   // Photos found once per block are kept, so the strip opens at once.
-  const photoCache = useRef(
-    new Map<string, { at: number; images: { url: string; alt: string }[] }>(),
-  )
+  const photoCache = useRef(new Map<string, PhotoList>())
   const photoRequest = useRef(0)
 
   async function loadList() {
@@ -143,6 +198,10 @@ export function Workspace({
       setError(e instanceof Error ? e.message : 'Could not open that search.')
     }
   }
+
+  useEffect(() => {
+    tidyPhotoLists()
+  }, [])
 
   useEffect(() => {
     if (!enabled) return
@@ -379,8 +438,9 @@ export function Workspace({
     setOpenPhoto(block.id)
     setPasteUrl('')
     setPickerError('')
-    const cached = photoCache.current.get(block.id)
+    const cached = photoCache.current.get(block.id) ?? readPhotoList(block.id)
     if (cached) {
+      photoCache.current.set(block.id, cached)
       // Show the old list at once, then look again only when it is old.
       setCandidates(cached.images)
       setPickerBusy('')
@@ -388,12 +448,13 @@ export function Workspace({
       setCandidates([])
       setPickerBusy('load')
     }
-    if (cached && Date.now() - cached.at < 10 * 60_000) return
+    if (cached && Date.now() - cached.at < PHOTO_FRESH_MS) return
     try {
       const result = await request<{ images: { url: string; alt: string }[] }>(
         `/api/pages/images?url=${encodeURIComponent(block.url)}`,
       )
       photoCache.current.set(block.id, { at: Date.now(), images: result.images })
+      writePhotoList(block.id, result.images)
       if (ticket !== photoRequest.current) return
       setCandidates(result.images)
       if (!result.images.length)
