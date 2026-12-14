@@ -236,7 +236,7 @@ async function searchLocMaps(query: string, limit: number): Promise<MediaItem[]>
         'user-agent': 'SearchBlocks/1.0 (student research tool)',
       },
       'old map',
-      9000,
+      SLOW_TIMEOUT,
     ),
     limit,
   )
@@ -273,35 +273,64 @@ export function parseLoc(json: Json, limit = 20): MediaItem[] {
   return items
 }
 
+/** What a media search could not use, for the message to the person. */
+export type MediaSearchNotes = { missing: string[] }
+
+/** The whole old map search stops waiting after this long. */
+const OLD_MAP_WAIT = 5000
+/** A slow source gets less time, so the quick sources answer first. */
+const SLOW_TIMEOUT = 3500
+
+const later = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+
 /** Old maps from every free source that answers, inside the year range. */
 async function searchOldMaps(
   query: string,
   limit: number,
   years?: YearRange,
+  notes?: MediaSearchNotes,
 ): Promise<MediaItem[]> {
   const each = Math.max(limit, 8)
-  const answers = await Promise.allSettled([
-    searchCommonsMaps(query, each),
-    searchArchiveMaps(query, each),
-    searchLocMaps(query, each),
-  ])
-  const seen = new Set<string>()
-  const merged: MediaItem[] = []
-  // Every source takes its turn, so one big source cannot hide the others.
-  const lists = answers
-    .filter(
-      (answer): answer is PromiseFulfilledResult<MediaItem[]> =>
-        answer.status === 'fulfilled',
-    )
-    .map((answer) =>
-      answer.value
+  const sources: { name: string; ask: Promise<MediaItem[]> }[] = [
+    { name: 'Wikimedia Commons', ask: searchCommonsMaps(query, each) },
+    { name: 'the Internet Archive', ask: searchArchiveMaps(query, each) },
+    { name: 'the Library of Congress', ask: searchLocMaps(query, each) },
+  ]
+  const lists: (MediaItem[] | undefined)[] = sources.map(() => undefined)
+  const settled = Promise.all(
+    sources.map((source, index) =>
+      source.ask.then(
+        (items) => {
+          lists[index] = items
+        },
+        () => undefined,
+      ),
+    ),
+  )
+  // A source that refuses or is slow must not hold up the quick ones.
+  await Promise.race([settled, later(OLD_MAP_WAIT)])
+
+  const ready: MediaItem[][] = []
+  sources.forEach((source, index) => {
+    const items = lists[index]
+    if (items === undefined) {
+      notes?.missing.push(source.name)
+      return
+    }
+    ready.push(
+      items
         .filter((item) => yearIn(item.year, years))
         .sort((a, b) => (b.year ?? 0) - (a.year ?? 0)),
     )
+  })
+
+  const seen = new Set<string>()
+  const merged: MediaItem[] = []
+  // Every source takes its turn, so one big source cannot hide the others.
   let more = true
   while (merged.length < limit && more) {
     more = false
-    for (const list of lists) {
+    for (const list of ready) {
       while (list.length) {
         const item = list.shift()!
         if (seen.has(item.pageUrl)) continue
@@ -312,16 +341,6 @@ async function searchOldMaps(
       }
     }
   }
-  if (!merged.length) {
-    const failed = answers.find(
-      (answer): answer is PromiseRejectedResult => answer.status === 'rejected',
-    )
-    // Only report a problem when no source answered at all.
-    if (failed && answers.every((answer) => answer.status === 'rejected'))
-      throw failed.reason
-    return []
-  }
-  // The newest plates come first, so a year range is easy to read.
   return merged.sort((a, b) => (b.year ?? 0) - (a.year ?? 0)).slice(0, limit)
 }
 
@@ -416,6 +435,7 @@ export async function searchMedia(
   query: string,
   count: number,
   years?: YearRange,
+  notes?: MediaSearchNotes,
 ): Promise<MediaItem[]> {
   const limit = Math.max(1, Math.min(20, count))
   if (kind === 'images') {
@@ -432,7 +452,7 @@ export async function searchMedia(
       throw error
     }
   }
-  if (kind === 'oldmaps') return searchOldMaps(query, limit, years)
+  if (kind === 'oldmaps') return searchOldMaps(query, limit, years, notes)
   if (kind === 'videos') {
     const search = `${query} AND mediatype:(movies)`
     const url = `https://archive.org/advancedsearch.php?q=${encodeURIComponent(search)}&fl[]=identifier&fl[]=title&fl[]=description&fl[]=year&rows=${limit}&page=1&output=json`

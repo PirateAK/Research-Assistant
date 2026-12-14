@@ -139,9 +139,11 @@ refused by the server.
 ### Historical maps
 
 **Find → Historical maps** finds old maps from three free sources: Wikimedia
-Commons, the Internet Archive, and the Library of Congress. The Library of
-Congress sometimes refuses a request, so it is left out when it does not
-answer. The search adds `sanborn fire insurance map` to your words, so most
+Commons, the Internet Archive, and the Library of Congress. The search waits at
+most five seconds, then answers with the sources that replied. A slow source
+gets three and a half seconds. The result message names a source that did not
+answer, and counts the maps that were left out because their picture did not
+load. The search adds `sanborn fire insurance map` to your words, so most
 results are Sanborn fire insurance maps. Each card shows the plate and its year.
 Press a card to read the plate at full size.
 

@@ -812,6 +812,8 @@ test('an old map search shows Sanborn maps with their year', async () => {
   const realFetch = globalThis.fetch
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input instanceof Request ? input.url : input)
+    if (url.includes('upload.wikimedia.org/missing'))
+      return new Response('gone', { status: 404 })
     if (url.includes('upload.wikimedia.org'))
       return new Response(
         Uint8Array.from(
@@ -862,6 +864,20 @@ test('an old map search shows Sanborn maps with their year', async () => {
                 },
               ],
             },
+            {
+              title: 'File:Sanborn Fire Insurance Map from Alexandria, 1911, Sheet 2.jpg',
+              imageinfo: [
+                {
+                  thumburl: 'https://upload.wikimedia.org/missing.jpg',
+                  descriptionurl:
+                    'https://commons.wikimedia.org/wiki/File:Sanborn_Fire_Insurance_Map_from_Alexandria,_1911,_Sheet_2.jpg',
+                  extmetadata: {
+                    DateTimeOriginal: { value: '1911-01-01' },
+                    LicenseShortName: { value: 'Public domain' },
+                  },
+                },
+              ],
+            },
           ],
         },
       })
@@ -883,6 +899,7 @@ test('an old map search shows Sanborn maps with their year', async () => {
     })
     expect(response.status).toBe(201)
     const body = (await response.json()) as {
+      message: string
       search: {
         blocks: { heading: string; sourceName: string; image: unknown }[]
       }
@@ -891,6 +908,10 @@ test('an old map search shows Sanborn maps with their year', async () => {
     expect(body.search.blocks).toHaveLength(2)
     const sources = body.search.blocks.map((block) => block.sourceName).sort()
     expect(sources).toEqual(['archive.org', 'commons.wikimedia.org'])
+    // The plate with no picture is left out, and the message says so.
+    expect(body.message).toContain('1 old map was left out')
+    // The Library of Congress refused, and the message says that too.
+    expect(body.message).toContain('No answer from the Library of Congress.')
     const commons = body.search.blocks.find(
       (block) => block.sourceName === 'commons.wikimedia.org',
     )!

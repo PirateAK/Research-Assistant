@@ -35,7 +35,11 @@ import {
 } from './db'
 import { imagesFromHtml, titleFromHtml } from './page'
 import { ProviderError, realProviders, type Providers } from './providers'
-import { searchMedia, type YearRange } from './media'
+import {
+  searchMedia,
+  type MediaSearchNotes,
+  type YearRange,
+} from './media'
 import {
   blocksFromMedia,
   blocksFromResults,
@@ -636,6 +640,8 @@ export function createApp(
     const providers = providersFor(keyed)
     const query = kind === 'web' ? buildQuery(fields) : plainQuery(fields)
     if (!query) return c.json({ error: 'Add a search text first.' }, 400)
+    // A free source that is slow or refuses must not stop the answer.
+    const notes: MediaSearchNotes = { missing: [] }
     let seeds: BlockSeed[]
     try {
       if (kind === 'web') {
@@ -651,7 +657,7 @@ export function createApp(
         // Old maps can keep only the plates from a chosen year range.
         const years = kind === 'oldmaps' ? yearsOf(fields) : undefined
         seeds = filterSeeds(
-          blocksFromMedia(await searchMedia(kind, query, wanted, years)),
+          blocksFromMedia(await searchMedia(kind, query, wanted, years, notes)),
           fields,
         )
       }
@@ -730,14 +736,28 @@ export function createApp(
       : noun === 'old map'
         ? 'old maps'
         : `${noun}s`
+    const notesOut: string[] = []
+    const leftOut = Math.max(0, seeds.length - kept)
+    if (leftOut > 0)
+      notesOut.push(
+        `${leftOut} ${leftOut === 1 ? noun : plural} ${leftOut === 1 ? 'was' : 'were'} left out: the picture did not load.`,
+      )
+    if (notes.missing.length) notesOut.push(`No answer from ${notes.missing.join(' or ')}.`)
+    const tail = notesOut.length ? ` ${notesOut.join(' ')}` : ''
+    const years = kind === 'oldmaps' ? yearsOf(fields) : undefined
+    const span = years
+      ? `${years.from ?? 'the first year'} to ${years.to ?? 'now'}`
+      : ''
     return c.json(
       {
         search,
         message: kept
-          ? `Found ${kept} ${kept === 1 ? noun : plural}.`
+          ? `Found ${kept} ${kept === 1 ? noun : plural}.${tail}`
           : kind === 'web'
-            ? 'No results matched your text and keywords. Try wider fields.'
-            : `No ${plural} found. Try other words.`,
+            ? `No results matched your text and keywords. Try wider fields.${tail}`
+            : years
+              ? `No ${plural} from ${span}. Try other years or words.${tail}`
+              : `No ${plural} found. Try other words.${tail}`,
       },
       201,
     )
