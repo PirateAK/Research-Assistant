@@ -94,6 +94,11 @@ export function Workspace({
   const [pickerError, setPickerError] = useState('')
   const [pasteUrl, setPasteUrl] = useState('')
   const undoTimer = useRef<number | null>(null)
+  // Photos found once per block are kept, so the strip opens at once.
+  const photoCache = useRef(
+    new Map<string, { at: number; images: { url: string; alt: string }[] }>(),
+  )
+  const photoRequest = useRef(0)
 
   async function loadList() {
     try {
@@ -366,25 +371,39 @@ export function Workspace({
 
   async function openPicker(block: Block) {
     if (openPhoto === block.id) {
+      photoRequest.current += 1
       setOpenPhoto('')
       return
     }
+    const ticket = (photoRequest.current += 1)
     setOpenPhoto(block.id)
-    setCandidates([])
     setPasteUrl('')
     setPickerError('')
-    setPickerBusy('load')
+    const cached = photoCache.current.get(block.id)
+    if (cached) {
+      // Show the old list at once, then look again only when it is old.
+      setCandidates(cached.images)
+      setPickerBusy('')
+    } else {
+      setCandidates([])
+      setPickerBusy('load')
+    }
+    if (cached && Date.now() - cached.at < 10 * 60_000) return
     try {
       const result = await request<{ images: { url: string; alt: string }[] }>(
         `/api/pages/images?url=${encodeURIComponent(block.url)}`,
       )
+      photoCache.current.set(block.id, { at: Date.now(), images: result.images })
+      if (ticket !== photoRequest.current) return
       setCandidates(result.images)
       if (!result.images.length)
         setPickerError('No photos found on this page. Paste an image link instead.')
     } catch (e) {
-      setPickerError(e instanceof Error ? e.message : 'Could not read that page.')
+      if (ticket !== photoRequest.current) return
+      if (!cached)
+        setPickerError(e instanceof Error ? e.message : 'Could not read that page.')
     } finally {
-      setPickerBusy('')
+      if (ticket === photoRequest.current) setPickerBusy('')
     }
   }
 
@@ -401,6 +420,7 @@ export function Workspace({
         jsonPut({ url, alt }),
       )
       replaceBlock(result.block)
+      photoRequest.current += 1
       setOpenPhoto('')
       setNotice('Photo saved for this block.')
     } catch (e) {
@@ -437,6 +457,7 @@ export function Workspace({
         method: 'DELETE',
       })
       replaceBlock(result.block)
+      photoRequest.current += 1
       setOpenPhoto('')
       setNotice('Photo removed.')
     } catch (e) {
