@@ -3,7 +3,7 @@ import { Miniflare } from 'miniflare'
 import { createApp } from '../src/worker/app'
 import { buildQuery } from '../src/worker/research'
 import { emptySearchFields } from '../src/shared/types'
-import { currentUser, type Env } from '../src/worker/auth'
+import { currentUser, isOwner, type Env } from '../src/worker/auth'
 import type { Providers, WebResult } from '../src/worker/providers'
 
 const runtime = new Miniflare({
@@ -505,4 +505,67 @@ test('a search and a report can be deleted, by their owner only', async () => {
   expect((await call(`/api/reports/${madeReport.report.id}`, 'deleter')).status).toBe(404)
   const reports = (await (await call('/api/reports', 'deleter')).json()) as { reports: unknown[] }
   expect(reports.reports).toHaveLength(0)
+})
+
+test('the server keys belong to the owner account only', async () => {
+  expect(
+    isOwner(
+      { sub: 'a', email: 'Owner@Example.test' },
+      { ...env, OWNER_EMAIL: 'owner@example.test' },
+    ),
+  ).toBe(true)
+  expect(
+    isOwner(
+      { sub: 'a', email: 'other@example.test' },
+      { ...env, OWNER_EMAIL: 'owner@example.test' },
+    ),
+  ).toBe(false)
+  expect(isOwner({ sub: 'sub-1' }, { ...env, OWNER_SUB: 'sub-1' })).toBe(true)
+  expect(isOwner(null, { ...env, OWNER_SUB: 'sub-1' })).toBe(false)
+
+  const restricted = { ...env, OWNER_SUB: 'owner-test', EXA_API_KEY: 'server-key' }
+  const post = (user: string, extra: Record<string, string> = {}) =>
+    app.request(
+      'https://app.example.test/api/searches',
+      {
+        method: 'POST',
+        headers: {
+          'test-user': user,
+          Origin: env.APP_ORIGIN!,
+          'Content-Type': 'application/json',
+          ...extra,
+        },
+        body: JSON.stringify({ fields }),
+      },
+      restricted,
+    )
+
+  webResults = [
+    { title: 'Owner page', url: 'https://owner.example/page', snippet: '', publishedAt: null },
+  ]
+  expect((await post('owner-test')).status).toBe(201)
+
+  const guest = await post('guest-test')
+  expect(guest.status).toBe(403)
+  expect(((await guest.json()) as { error: string }).error).toContain('site owner')
+
+  const withOwnKey = await post('guest-test', { 'x-search-key': 'guest-key' })
+  expect(withOwnKey.status).toBe(201)
+
+  const readSession = async (user: string) =>
+    (await (
+      await app.request(
+        'https://app.example.test/api/session',
+        { headers: { 'test-user': user } },
+        restricted,
+      )
+    ).json()) as { owner: boolean; keys: { search: boolean } }
+  expect(await readSession('owner-test')).toMatchObject({
+    owner: true,
+    keys: { search: true },
+  })
+  expect(await readSession('guest-test')).toMatchObject({
+    owner: false,
+    keys: { search: false },
+  })
 })

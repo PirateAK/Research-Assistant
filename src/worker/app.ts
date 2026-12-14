@@ -4,7 +4,13 @@ import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import type { Block, Report, Search, SearchFields, Session } from '../shared/types'
 import { emptySearchFields } from '../shared/types'
-import { appOrigin, currentUser, isLocalPreview, type Env } from './auth'
+import {
+  appOrigin,
+  currentUser,
+  isLocalPreview,
+  isOwner,
+  type Env,
+} from './auth'
 import {
   ensureSchema,
   mapBlock,
@@ -84,7 +90,11 @@ const tooLarge = (c: Context<AppContext>) =>
  * Keys can come from the Settings screen of this browser. They are used for this
  * request only and never stored. Server variables stay as the fallback.
  */
-function requestEnv(request: Request, env: Env): Env {
+function requestEnv(
+  request: Request,
+  env: Env,
+  user: { sub: string; email?: string } | null,
+): Env {
   const header = (name: string): string | undefined => {
     const value = request.headers.get(name)?.trim()
     return value ? value.slice(0, 400) : undefined
@@ -93,14 +103,48 @@ function requestEnv(request: Request, env: Env): Env {
   const vision = header('x-vision-key')
   const resend = header('x-email-key')
   const mailFrom = header('x-mail-from')
-  if (!exa && !vision && !resend && !mailFrom) return env
+  // A signed-out visitor sees the server keys. When an owner is named, only
+  // that account may use them.
+  const owner = !user || !ownerGuard(env) || isOwner(user, env)
+  if (owner && !exa && !vision && !resend && !mailFrom) return env
   return {
     ...env,
-    EXA_API_KEY: exa || env.EXA_API_KEY,
-    GOOGLE_VISION_API_KEY: vision || env.GOOGLE_VISION_API_KEY,
-    RESEND_API_KEY: resend || env.RESEND_API_KEY,
-    MAIL_FROM: mailFrom || env.MAIL_FROM,
+    EXA_API_KEY: exa || (owner ? env.EXA_API_KEY : undefined),
+    GOOGLE_VISION_API_KEY: vision || (owner ? env.GOOGLE_VISION_API_KEY : undefined),
+    RESEND_API_KEY: resend || (owner ? env.RESEND_API_KEY : undefined),
+    MAIL_FROM: mailFrom || (owner ? env.MAIL_FROM : undefined),
   }
+}
+
+/** True when an owner allowlist turns the server keys into private keys. */
+const ownerGuard = (env: Env): boolean => Boolean(env.OWNER_SUB || env.OWNER_EMAIL)
+
+/** A clear message when the owner gate keeps a key away from this account. */
+function keyError(
+  c: Context<AppContext>,
+  feature: 'search' | 'image' | 'email',
+): Response {
+  const user = c.get('user') as FreebuffUser | null
+  const restricted = Boolean(c.env.OWNER_SUB || c.env.OWNER_EMAIL) && !isOwner(user, c.env)
+  const app = c.json.bind(c)
+  if (restricted)
+    return app(
+      {
+        error: `The server ${feature} key belongs to the site owner. Add your own ${feature} key in Settings.`,
+      },
+      403,
+    )
+  return app(
+    {
+      error:
+        feature === 'search'
+          ? 'Web search needs a key. Add it in Settings.'
+          : feature === 'image'
+            ? 'Image search needs a key. Add it in Settings.'
+            : 'Email needs a key. Add it in Settings.',
+    },
+    400,
+  )
 }
 
 async function providerFailure(c: Context<AppContext>, error: unknown) {
@@ -231,8 +275,6 @@ export function createApp(
   providersFor: ProvidersFactory = realProviders,
 ) {
   const app = new Hono<AppContext>()
-  const requestProviders = (c: Context<AppContext>) =>
-    providersFor(requestEnv(c.req.raw, c.env))
 
   app.get('/api/health', (c) => c.json({ ok: true }))
   app.use('/api/*', async (c, next) => {
@@ -261,9 +303,11 @@ export function createApp(
   })
 
   app.get('/api/session', async (c) => {
-    const keyed = requestEnv(c.req.raw, c.env)
+    const user = await authenticate(c.req.raw, c.env)
+    const keyed = requestEnv(c.req.raw, c.env, user)
     const session: Session = {
-      user: await authenticate(c.req.raw, c.env),
+      user,
+      owner: isOwner(user, c.env),
       mode: isLocalPreview(c.req.raw, c.env)
         ? 'local'
         : c.env.FREEBUFF_CLIENT_ID && c.env.APP_ORIGIN
@@ -328,7 +372,9 @@ export function createApp(
         { error: 'Add a search text of up to 500 characters and check the dates.' },
         400,
       )
-    const providers = requestProviders(c)
+    const keyed = requestEnv(c.req.raw, c.env, c.get('user'))
+    if (!keyed.EXA_API_KEY && ownerGuard(c.env)) return keyError(c, 'search')
+    const providers = providersFor(keyed)
     const query = buildQuery(fields)
     let results: WebResult[]
     try {
@@ -380,7 +426,9 @@ export function createApp(
       return c.json({ error: 'Add an image file to search with.' }, 400)
     if (base64.length > 8_000_000)
       return c.json({ error: 'Use an image of 6 MB or less.' }, 413)
-    const providers = requestProviders(c)
+    const keyed = requestEnv(c.req.raw, c.env, c.get('user'))
+    if (!keyed.GOOGLE_VISION_API_KEY && ownerGuard(c.env)) return keyError(c, 'image')
+    const providers = providersFor(keyed)
     let vision
     try {
       vision = await providers.imageSearch(base64)
@@ -692,7 +740,8 @@ export function createApp(
     const origin = appOrigin(c.req.raw, c.env)
     if (!origin)
       return c.json({ error: 'The app has no public address yet.' }, 400)
-    const keyed = requestEnv(c.req.raw, c.env)
+    const keyed = requestEnv(c.req.raw, c.env, c.get('user'))
+    if (!keyed.RESEND_API_KEY && ownerGuard(c.env)) return keyError(c, 'email')
     try {
       await providersFor(keyed).sendEmail({
         from: keyed.MAIL_FROM || 'Search Blocks <onboarding@resend.dev>',

@@ -433,7 +433,9 @@ export function Workspace({
       )}
       {!canSearch && (
         <p className="notice">
-          Web search needs a key. Open Settings and add your Exa key.
+          {session.user && !session.owner
+            ? 'The server keys belong to the site owner. Add your own search key in Settings.'
+            : 'Web search needs a key. Open Settings and add your Exa key.'}
         </p>
       )}
       {error && (

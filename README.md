@@ -17,6 +17,15 @@ To publish a new build, run `bun run build`, then deploy this site again from
 the Sites panel in Freebuff Desktop. `deploy.json` points the upload at
 `dist/search_blocks/index.js` and `dist/client`.
 
+## Server keys
+
+The live site has server keys in its secrets. They are private to one account:
+set `OWNER_SUB` (the Freebuff account id) or `OWNER_EMAIL` (comma separated) in
+the site secrets. Only that account then searches with the server keys. Other
+signed-in accounts can still use the app with their own keys from Settings.
+Without `OWNER_SUB` or `OWNER_EMAIL`, the server keys work for every signed-in
+account, as before.
+
 ## Start and check
 
 ```sh

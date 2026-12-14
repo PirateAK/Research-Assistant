@@ -1,6 +1,8 @@
 export type Session = {
   user: { sub: string; name?: string; email?: string } | null
   mode: 'local' | 'freebuff' | 'setup'
+  /** True when this account may use the server keys. */
+  owner: boolean
   database: boolean
   keys: { search: boolean; image: boolean; email: boolean }
 }

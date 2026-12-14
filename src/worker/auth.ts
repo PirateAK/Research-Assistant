@@ -12,6 +12,29 @@ export type Env = {
   FREEBUFF_CLIENT_ID?: string
   FREEBUFF_ISSUER?: string
   APP_ORIGIN?: string
+  /** The account that may use the server keys. Comma separated lists. */
+  OWNER_SUB?: string
+  OWNER_EMAIL?: string
+}
+
+/**
+ * The server keys belong to the site owner. Every other account brings its own
+ * key in Settings.
+ */
+export function isOwner(
+  user: { sub: string; email?: string } | null,
+  env: Env,
+): boolean {
+  if (!user) return false
+  const list = (value: string | undefined) =>
+    (value ?? '')
+      .toLowerCase()
+      .split(',')
+      .map((part) => part.trim())
+      .filter(Boolean)
+  if (list(env.OWNER_SUB).includes(user.sub.toLowerCase())) return true
+  const email = user.email?.toLowerCase()
+  return Boolean(email && list(env.OWNER_EMAIL).includes(email!))
 }
 
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]'])
