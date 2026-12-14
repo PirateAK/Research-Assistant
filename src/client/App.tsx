@@ -26,6 +26,10 @@ const kindHint: Record<SearchKind, string> = {
 const pageSizeFor = (width: number, height: number) =>
   width < 600 ? 1 : height >= 1000 ? 3 : 2
 
+/** The result a block came from: the one with the block's own address. */
+const mainItem = (block: Block) =>
+  block.items.find((item) => item.url === block.url) ?? block.items[0]
+
 const sortBlocks = (blocks: Block[], sort: Sort): Block[] => {
   const copy = [...blocks]
   if (sort === 'newest') copy.sort((a, b) => b.createdAt - a.createdAt)
@@ -77,7 +81,12 @@ export function Workspace({
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [undo, setUndo] = useState<Block | null>(null)
-  const [editing, setEditing] = useState<{ id: string; heading: string; note: string } | null>(null)
+  const [editing, setEditing] = useState<{
+    id: string
+    heading: string
+    note: string
+    snippet: string
+  } | null>(null)
   const [image, setImage] = useState<UploadedImage | null>(null)
   const [openPhoto, setOpenPhoto] = useState('')
   const [candidates, setCandidates] = useState<{ url: string; alt: string }[]>([])
@@ -265,7 +274,10 @@ export function Workspace({
     }
   }
 
-  async function patchBlock(id: string, patch: Partial<Pick<Block, 'stars' | 'note' | 'heading'>>) {
+  async function patchBlock(
+    id: string,
+    patch: Partial<Pick<Block, 'stars' | 'note' | 'heading'>> & { snippet?: string },
+  ) {
     setSearch((current) =>
       current
         ? {
@@ -393,6 +405,25 @@ export function Workspace({
       setNotice('Photo saved for this block.')
     } catch (e) {
       setPickerError(e instanceof Error ? e.message : 'Could not save that image.')
+    } finally {
+      setPickerBusy('')
+    }
+  }
+
+  async function uploadPhoto(block: Block, file: File | undefined) {
+    if (!file) return
+    setError('')
+    setPickerBusy('save')
+    try {
+      const picked = await readImage(file)
+      const result = await request<{ block: Block }>(
+        `/api/blocks/${block.id}/image`,
+        jsonPut({ data: picked.data, type: picked.type, alt: picked.name }),
+      )
+      replaceBlock(result.block)
+      setNotice('Photo saved from this computer.')
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not save that photo.')
     } finally {
       setPickerBusy('')
     }
@@ -1073,6 +1104,20 @@ export function Workspace({
                         />
                       </label>
                       <label className="field">
+                        <span>Text from this result</span>
+                        <textarea
+                          rows={4}
+                          maxLength={1200}
+                          value={editing.snippet}
+                          onChange={(event) =>
+                            setEditing({ ...editing, snippet: event.target.value })
+                          }
+                        />
+                      </label>
+                      <p className="hint">
+                        Fix a wrong word here. The report shows this text.
+                      </p>
+                      <label className="field">
                         <span>Note</span>
                         <textarea
                           rows={3}
@@ -1083,6 +1128,20 @@ export function Workspace({
                           }
                         />
                       </label>
+                      <label className="file">
+                        <span>Your own photo</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          disabled={pickerBusy !== ''}
+                          onChange={(event) =>
+                            void uploadPhoto(block, event.target.files?.[0])
+                          }
+                        />
+                      </label>
+                      <p className="hint">
+                        Use a photo from this computer. It replaces the photo in the block.
+                      </p>
                       <div className="actions">
                         <button
                           type="button"
@@ -1090,6 +1149,7 @@ export function Workspace({
                             void patchBlock(block.id, {
                               heading: editing.heading,
                               note: editing.note,
+                              snippet: editing.snippet,
                             })
                             setEditing(null)
                           }}
@@ -1108,7 +1168,12 @@ export function Workspace({
                       type="button"
                       className="link"
                       onClick={() =>
-                        setEditing({ id: block.id, heading: block.heading, note: block.note })
+                        setEditing({
+                          id: block.id,
+                          heading: block.heading,
+                          note: block.note,
+                          snippet: mainItem(block)?.snippet ?? '',
+                        })
                       }
                     >
                       Edit

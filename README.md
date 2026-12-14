@@ -104,7 +104,10 @@ Each block can hold one photo from its source page. Press **Add photo** under
 the block. The block opens and shows the photos from that page, with the share
 image first. Pick one, or paste an image link. Only the chosen photo stays and
 goes to the report. The app saves its own copy, so the report keeps the photo
-when the page changes. The report prints the photo with
+when the page changes. Use **Edit** to bring your own photo from the computer.
+
+The same **Edit** panel shows the text of the result. Fix a wrong word there.
+The report shows the fixed text. The report prints the photo with
 "Photo: <site> · <page address>" under it. In the report, **No image in PDF**
 leaves the photo out of one block.
 

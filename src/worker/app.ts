@@ -53,6 +53,7 @@ const MAX = {
   documentText: 20_000,
   note: 2000,
   heading: 300,
+  snippet: 1200,
 }
 
 /** Some pages and image hosts only answer a normal browser. */
@@ -560,21 +561,53 @@ export function createApp(
       sets.push('heading = ?')
       bindings.push(heading)
     }
-    if (!sets.length) return c.json({ error: 'Nothing to change.' }, 400)
+    let snippet: string | null = null
+    if ('snippet' in body) {
+      if (typeof body.snippet !== 'string' || body.snippet.length > MAX.snippet)
+        return c.json({ error: 'The text can be up to 1200 characters.' }, 400)
+      snippet = body.snippet.trim()
+    }
+    if (!sets.length && snippet === null)
+      return c.json({ error: 'Nothing to change.' }, 400)
     const now = Date.now()
-    const updated = await c
-      .get('db')
-      .prepare(
-        `UPDATE blocks SET ${sets.join(', ')}, updated_at = ? WHERE id = ? AND owner_sub = ? RETURNING id`,
-      )
-      .bind(...bindings, now, c.req.param('id'), c.get('user').sub)
-      .first()
-    if (!updated) return c.json({ error: 'Block not found.' }, 404)
-    const block = await loadBlock(
-      c.get('db'),
-      c.get('user').sub,
-      c.req.param('id'),
-    )
+    const db = c.get('db')
+    const blockId = c.req.param('id')
+    const owner = c.get('user').sub
+    if (sets.length) {
+      const updated = await db
+        .prepare(
+          `UPDATE blocks SET ${sets.join(', ')}, updated_at = ? WHERE id = ? AND owner_sub = ? RETURNING id`,
+        )
+        .bind(...bindings, now, blockId, owner)
+        .first()
+      if (!updated) return c.json({ error: 'Block not found.' }, 404)
+    } else {
+      const found = await db
+        .prepare('SELECT id FROM blocks WHERE id = ? AND owner_sub = ?')
+        .bind(blockId, owner)
+        .first()
+      if (!found) return c.json({ error: 'Block not found.' }, 404)
+    }
+    if (snippet !== null) {
+      // Fix the text of the result this block came from.
+      const row = await db
+        .prepare('SELECT url FROM blocks WHERE id = ? AND owner_sub = ?')
+        .bind(blockId, owner)
+        .first<{ url: string }>()
+      const item = await db
+        .prepare(
+          `SELECT id FROM block_items WHERE block_id = ? AND owner_sub = ?
+           ORDER BY (url = ?) DESC, first_seen ASC LIMIT 1`,
+        )
+        .bind(blockId, owner, row?.url ?? '')
+        .first<{ id: string }>()
+      if (item)
+        await db
+          .prepare('UPDATE block_items SET snippet = ? WHERE id = ? AND owner_sub = ?')
+          .bind(snippet, item.id, owner)
+          .run()
+    }
+    const block = await loadBlock(db, owner, blockId)
     return c.json({ block })
   })
 
@@ -697,47 +730,66 @@ export function createApp(
       return c.json({ error: 'Image storage is not set up on this site.' }, 503)
     const body = (await c.req.json().catch(() => null)) as {
       url?: unknown
+      data?: unknown
+      type?: unknown
       alt?: unknown
     } | null
-    let target: URL
-    try {
-      target = new URL(readString(body?.url, 2000))
-    } catch {
-      return c.json({ error: 'That image address is not valid.' }, 400)
-    }
-    if (!/^https?:$/.test(target.protocol))
-      return c.json({ error: 'Use an http or https image.' }, 400)
-    let bytes: ArrayBuffer
+    // A photo from the computer arrives as base64. A picked one arrives as a link.
+    const inline =
+      typeof body?.data === 'string'
+        ? body.data.replace(/^data:[^;]+;base64,/, '').trim()
+        : ''
+    let bytes: ArrayBuffer | Uint8Array
     let type = ''
-    try {
-      const response = await fetch(target.toString(), {
-        redirect: 'follow',
-        headers: {
-          ...BROWSER_HEADERS,
-          accept: 'image/avif,image/webp,image/png,image/*;q=0.8',
-          referer: block.url,
-        },
-        signal: AbortSignal.timeout(12_000),
-      })
-      type = (response.headers.get('content-type') ?? '')
-        .split(';')[0]!
-        .trim()
-        .toLowerCase()
-      if (!response.ok)
-        return c.json(
-          { error: `That image did not load (${response.status}). Try another.` },
-          502,
-        )
-      if (!type.startsWith('image/'))
-        return c.json({ error: 'That link is not an image. Try another.' }, 415)
-      if (Number(response.headers.get('content-length') ?? '0') > 6_000_000)
-        return c.json(
-          { error: 'That image is larger than 6 MB. Pick a smaller one.' },
-          413,
-        )
-      bytes = await response.arrayBuffer()
-    } catch {
-      return c.json({ error: 'That image did not answer. Try another.' }, 502)
+    if (inline) {
+      if (!/^[A-Za-z0-9+/=\s]+$/.test(inline.slice(0, 200)))
+        return c.json({ error: 'That image file cannot be read.' }, 400)
+      if (inline.length > 8_000_000)
+        return c.json({ error: 'Use an image of 6 MB or less.' }, 413)
+      const binary = atob(inline)
+      bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0))
+      type = /^image\/[a-z0-9.+-]+$/i.test(String(body?.type ?? ''))
+        ? String(body?.type).toLowerCase()
+        : 'image/jpeg'
+    } else {
+      let target: URL
+      try {
+        target = new URL(readString(body?.url, 2000))
+      } catch {
+        return c.json({ error: 'That image address is not valid.' }, 400)
+      }
+      if (!/^https?:$/.test(target.protocol))
+        return c.json({ error: 'Use an http or https image.' }, 400)
+      try {
+        const response = await fetch(target.toString(), {
+          redirect: 'follow',
+          headers: {
+            ...BROWSER_HEADERS,
+            accept: 'image/avif,image/webp,image/png,image/*;q=0.8',
+            referer: block.url,
+          },
+          signal: AbortSignal.timeout(12_000),
+        })
+        type = (response.headers.get('content-type') ?? '')
+          .split(';')[0]!
+          .trim()
+          .toLowerCase()
+        if (!response.ok)
+          return c.json(
+            { error: `That image did not load (${response.status}). Try another.` },
+            502,
+          )
+        if (!type.startsWith('image/'))
+          return c.json({ error: 'That link is not an image. Try another.' }, 415)
+        if (Number(response.headers.get('content-length') ?? '0') > 6_000_000)
+          return c.json(
+            { error: 'That image is larger than 6 MB. Pick a smaller one.' },
+            413,
+          )
+        bytes = await response.arrayBuffer()
+      } catch {
+        return c.json({ error: 'That image did not answer. Try another.' }, 502)
+      }
     }
     if (bytes.byteLength > 6_000_000)
       return c.json(

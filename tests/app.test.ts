@@ -598,3 +598,56 @@ test('the photo picker refuses a bad address and an unknown block', async () => 
   })
   expect(block.status).toBe(404)
 })
+
+test('the text of a result can be fixed from its block', async () => {
+  webResults = [
+    {
+      title: 'Harbour page',
+      url: 'https://fix.example/one',
+      snippet: 'the harbour watter quality report',
+      publishedAt: null,
+    },
+  ]
+  const created = (await (
+    await call('/api/searches', 'alice', 'POST', { fields })
+  ).json()) as { search: { blocks: { id: string; items: { snippet: string }[] }[] } }
+  const block = created.search.blocks[0]!
+  expect(block.items[0]!.snippet).toContain('watter')
+
+  const patched = await call(`/api/blocks/${block.id}`, 'alice', 'PATCH', {
+    snippet: 'the harbour water quality report',
+  })
+  expect(patched.status).toBe(200)
+  const body = (await patched.json()) as { block: { items: { snippet: string }[] } }
+  expect(body.block.items[0]!.snippet).toBe('the harbour water quality report')
+})
+
+test('a photo from the computer is saved with the block', async () => {
+  webResults = [
+    {
+      title: 'Photo page',
+      url: 'https://photo.example/one',
+      snippet: 'a page',
+      publishedAt: null,
+    },
+  ]
+  const created = (await (
+    await call('/api/searches', 'alice', 'POST', { fields })
+  ).json()) as { search: { blocks: { id: string }[] } }
+  const block = created.search.blocks[0]!
+  const png =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+
+  const saved = await call(`/api/blocks/${block.id}/image`, 'alice', 'PUT', {
+    data: `data:image/png;base64,${png}`,
+    type: 'image/png',
+    alt: 'dot.png',
+  })
+  expect(saved.status).toBe(200)
+  const body = (await saved.json()) as { block: { image: { id: string } | null } }
+  expect(body.block.image).not.toBeNull()
+
+  const served = await call(`/api/images/${body.block.image!.id}`, 'alice')
+  expect(served.status).toBe(200)
+  expect(served.headers.get('content-type')).toBe('image/png')
+})
