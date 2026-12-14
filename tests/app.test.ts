@@ -820,6 +820,29 @@ test('an old map search shows Sanborn maps with their year', async () => {
         ),
         { headers: { 'content-type': 'image/png' } },
       )
+    if (url.includes('advancedsearch.php'))
+      return Response.json({
+        response: {
+          docs: [
+            {
+              identifier: 'archive-map',
+              title: '1927 Sanborn Map of Franklin, Mass.',
+              description: 'A plate.',
+              year: '1927',
+            },
+          ],
+        },
+      })
+    if (url.includes('archive.org/metadata/archive-map'))
+      return Response.json({ files: [{ name: 'plate.png', size: '900' }] })
+    if (url.includes('archive.org/download/archive-map'))
+      return new Response(
+        Uint8Array.from(
+          atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='),
+          (char) => char.charCodeAt(0),
+        ),
+        { headers: { 'content-type': 'image/png' } },
+      )
     if (url.includes('commons.wikimedia.org'))
       return Response.json({
         query: {
@@ -847,7 +870,16 @@ test('an old map search shows Sanborn maps with their year', async () => {
 
   try {
     const response = await call('/api/searches', 'alice', 'POST', {
-      fields: { ...fields, kind: 'oldmaps', text: 'Alexandria Virginia' },
+      fields: {
+        ...fields,
+        kind: 'oldmaps',
+        text: 'Alexandria Virginia',
+        names: '',
+        location: '',
+        from: '',
+        to: '',
+        count: 5,
+      },
     })
     expect(response.status).toBe(201)
     const body = (await response.json()) as {
@@ -855,11 +887,34 @@ test('an old map search shows Sanborn maps with their year', async () => {
         blocks: { heading: string; sourceName: string; image: unknown }[]
       }
     }
-    expect(body.search.blocks).toHaveLength(1)
-    const block = body.search.blocks[0]!
-    expect(block.sourceName).toBe('commons.wikimedia.org')
-    expect(block.heading).toContain('1902')
-    expect(block.image).not.toBeNull()
+    // Wikimedia Commons and the Internet Archive both answer.
+    expect(body.search.blocks).toHaveLength(2)
+    const sources = body.search.blocks.map((block) => block.sourceName).sort()
+    expect(sources).toEqual(['archive.org', 'commons.wikimedia.org'])
+    const commons = body.search.blocks.find(
+      (block) => block.sourceName === 'commons.wikimedia.org',
+    )!
+    expect(commons.heading).toContain('1902')
+    expect(commons.image).not.toBeNull()
+    expect(body.search.blocks.every((block) => block.image)).toBe(true)
+
+    // A year range keeps only the plates made inside it.
+    const ranged = await call('/api/searches', 'alice', 'POST', {
+      fields: {
+        ...fields,
+        kind: 'oldmaps',
+        text: 'Alexandria Virginia',
+        names: '',
+        location: '',
+        from: '1950',
+        to: '1960',
+        count: 5,
+      },
+    })
+    const rangedBody = (await ranged.json()) as {
+      search: { blocks: unknown[] }
+    }
+    expect(rangedBody.search.blocks).toHaveLength(0)
   } finally {
     globalThis.fetch = realFetch
   }

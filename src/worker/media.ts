@@ -8,6 +8,8 @@ export type MediaItem = {
   itemUrl: string
   snippet: string
   sourceName: string
+  /** The year the map or film was made, when the source says it. */
+  year?: number
   imageUrl?: string
   /** Other copies of the same picture to try when the first one fails. */
   fallbackUrls?: string[]
@@ -89,13 +91,15 @@ export function parseCommons(json: Json, limit = 20): MediaItem[] {
     const licence = field('LicenseShortName')
     // Some records repeat the maker name twice in a row.
     const maker = field('Artist').replace(/(.{6,})\1/, '$1')
-    const year = /\b(1[6-9]\d{2}|20\d{2})\b/.exec(field('DateTimeOriginal'))?.[1] ?? ''
+    const yearText =
+      /\b(1[6-9]\d{2}|20\d{2})\b/.exec(field('DateTimeOriginal'))?.[1] ?? ''
+    const year = Number(yearText) || undefined
     items.push({
       title,
       pageUrl,
       itemUrl: image,
       snippet: [
-        year ? `Made in ${year}` : '',
+        yearText ? `Made in ${yearText}` : '',
         maker,
         licence ? `Licence ${licence}` : '',
         'Wikimedia Commons',
@@ -103,11 +107,33 @@ export function parseCommons(json: Json, limit = 20): MediaItem[] {
         .filter(Boolean)
         .join(' · '),
       sourceName: 'commons.wikimedia.org',
+      year,
       imageUrl: image,
+      // If the small copy fails, the first upload is still there.
+      fallbackUrls: clean(record(info).url, 2000) !== image
+        ? [clean(record(info).url, 2000)]
+        : undefined,
     })
     if (items.length >= limit) break
   }
   return items
+}
+
+/** A year limit for an old map search. */
+export type YearRange = { from?: number; to?: number }
+
+const yearOf = (value: string): number | undefined => {
+  const match = /\b(1[5-9]\d{2}|20\d{2})\b/.exec(value)
+  return match ? Number(match[1]) : undefined
+}
+
+/** True when the year is inside the chosen range, or when there is no range. */
+export function yearIn(year: number | undefined, range?: YearRange): boolean {
+  if (!range || (range.from === undefined && range.to === undefined)) return true
+  if (!year) return false
+  if (range.from !== undefined && year < range.from) return false
+  if (range.to !== undefined && year > range.to) return false
+  return true
 }
 
 async function searchCommons(query: string, limit: number): Promise<MediaItem[]> {
@@ -125,10 +151,10 @@ async function searchCommons(query: string, limit: number): Promise<MediaItem[]>
   )
 }
 
-/** Old maps, mostly the Sanborn fire insurance maps, from Wikimedia Commons. */
-async function searchOldMaps(query: string, limit: number): Promise<MediaItem[]> {
+/** Old maps from Wikimedia Commons, mostly Sanborn plates. */
+async function searchCommonsMaps(query: string, limit: number): Promise<MediaItem[]> {
   const search = `sanborn fire insurance map ${query}`
-  const url = `https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(search)}&gsrlimit=${limit * 2}&prop=imageinfo&iiprop=url|extmetadata&iiurlwidth=1600`
+  const url = `https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(search)}&gsrlimit=${limit * 2}&prop=imageinfo&iiprop=url|extmetadata&iiurlwidth=1280`
   const items = parseCommons(
     await getJson(
       url,
@@ -142,12 +168,161 @@ async function searchOldMaps(query: string, limit: number): Promise<MediaItem[]>
   )
   // Keep the maps of the old kind when the answer has other files in it.
   const maps = items.filter((item) => /sanborn/i.test(item.title))
-  return (maps.length ? maps : items).slice(0, limit).map((item) => {
+  return (maps.length ? maps : items).map((item) => {
     // The file name names the city, the year and the sheet.
     const name = item.pageUrl.split('/wiki/File:')[1]?.replace(/_/g, ' ') ?? ''
     const title = name || item.title
     return { ...item, title: title.replace(/\s+/g, ' ').slice(0, 300) }
   })
+}
+
+/** The biggest picture file in an Internet Archive item. */
+async function archiveMapImage(id: string): Promise<string> {
+  try {
+    const json = await getJson(
+      `https://archive.org/metadata/${encodeURIComponent(id)}`,
+      { accept: 'application/json' },
+      'old map',
+      9000,
+    )
+    const files = rows(record(json).files).map(record)
+    const pictures = files.filter((file) => {
+      const name = clean(file.name, 300)
+      return (
+        /\.(jpe?g|png)$/i.test(name) &&
+        !/thumb/i.test(name) &&
+        Number(clean(file.size, 20)) <= 5_000_000
+      )
+    })
+    pictures.sort((a, b) => Number(clean(b.size, 20)) - Number(clean(a.size, 20)))
+    const name = clean(pictures[0]?.name, 300)
+    if (!name) return ''
+    return `https://archive.org/download/${encodeURIComponent(id)}/${encodeURIComponent(name)}`
+  } catch {
+    return ''
+  }
+}
+
+/** Old maps as pictures in the Internet Archive. */
+async function searchArchiveMaps(query: string, limit: number): Promise<MediaItem[]> {
+  const search = `(${query}) AND mediatype:(image) AND (title:(map) OR subject:(map) OR title:(sanborn))`
+  const url = `https://archive.org/advancedsearch.php?q=${encodeURIComponent(search)}&fl[]=identifier&fl[]=title&fl[]=description&fl[]=year&rows=${limit}&page=1&output=json`
+  const items = parseArchive(
+    await getJson(url, { accept: 'application/json' }, 'old map'),
+    limit,
+  )
+  return Promise.all(
+    items.map(async (item) => {
+      const id = item.pageUrl.split('/details/')[1] ?? ''
+      const full = id ? await archiveMapImage(id) : ''
+      return {
+        ...item,
+        snippet: item.snippet.replace(/^\d{4} · /, ''),
+        imageUrl: full || `https://archive.org/services/img/${id}`,
+        fallbackUrls: full ? [`https://archive.org/services/img/${id}`] : undefined,
+      }
+    }),
+  )
+}
+
+/** Old maps from the Library of Congress. The site sometimes refuses. */
+async function searchLocMaps(query: string, limit: number): Promise<MediaItem[]> {
+  const url = `https://www.loc.gov/collections/sanborn-maps/?q=${encodeURIComponent(query)}&fo=json&c=${limit}`
+  return parseLoc(
+    await getJson(
+      url,
+      {
+        accept: 'application/json',
+        'user-agent': 'SearchBlocks/1.0 (student research tool)',
+      },
+      'old map',
+      9000,
+    ),
+    limit,
+  )
+}
+
+/** Library of Congress maps: a title, a date and a picture. */
+export function parseLoc(json: Json, limit = 20): MediaItem[] {
+  const items: MediaItem[] = []
+  for (const raw of rows(record(json).results)) {
+    const row = record(raw)
+    const id = clean(row.id, 400)
+    const rawImage = Array.isArray(row.image_url) ? row.image_url[0] : row.image_url
+    const image = clean(rawImage, 2000).replace(/^\/\//, 'https://')
+    const page = id ? `https://www.loc.gov/item/${id.split('/').filter(Boolean).pop()}/` : ''
+    if (!web(image) || !web(page)) continue
+    const year = yearOf(clean(row.date, 60))
+    items.push({
+      title: clean(row.title, 300) || 'Old map',
+      pageUrl: page,
+      itemUrl: image,
+      imageUrl: image,
+      year,
+      snippet: [
+        year ? `Made in ${year}` : '',
+        text(row.description, 300),
+        'Library of Congress',
+      ]
+        .filter(Boolean)
+        .join(' · '),
+      sourceName: 'loc.gov',
+    })
+    if (items.length >= limit) break
+  }
+  return items
+}
+
+/** Old maps from every free source that answers, inside the year range. */
+async function searchOldMaps(
+  query: string,
+  limit: number,
+  years?: YearRange,
+): Promise<MediaItem[]> {
+  const each = Math.max(limit, 8)
+  const answers = await Promise.allSettled([
+    searchCommonsMaps(query, each),
+    searchArchiveMaps(query, each),
+    searchLocMaps(query, each),
+  ])
+  const seen = new Set<string>()
+  const merged: MediaItem[] = []
+  // Every source takes its turn, so one big source cannot hide the others.
+  const lists = answers
+    .filter(
+      (answer): answer is PromiseFulfilledResult<MediaItem[]> =>
+        answer.status === 'fulfilled',
+    )
+    .map((answer) =>
+      answer.value
+        .filter((item) => yearIn(item.year, years))
+        .sort((a, b) => (b.year ?? 0) - (a.year ?? 0)),
+    )
+  let more = true
+  while (merged.length < limit && more) {
+    more = false
+    for (const list of lists) {
+      while (list.length) {
+        const item = list.shift()!
+        if (seen.has(item.pageUrl)) continue
+        seen.add(item.pageUrl)
+        merged.push(item)
+        more = true
+        break
+      }
+    }
+  }
+  if (!merged.length) {
+    const failed = answers.find(
+      (answer): answer is PromiseRejectedResult => answer.status === 'rejected',
+    )
+    // Only report a problem when no source answered at all.
+    if (failed && answers.every((answer) => answer.status === 'rejected'))
+      throw failed.reason
+    return []
+  }
+  // The newest plates come first, so a year range is easy to read.
+  return merged.sort((a, b) => (b.year ?? 0) - (a.year ?? 0)).slice(0, limit)
 }
 
 /** Internet Archive: films and clips that are free to watch. */
@@ -159,12 +334,15 @@ export function parseArchive(json: Json, limit = 20): MediaItem[] {
     if (!id) continue
     const page = `https://archive.org/details/${encodeURIComponent(id)}`
     const year = clean(row.year, 20)
+    const title = text(row.title, 300) || 'Archive film'
     items.push({
-      title: text(row.title, 300) || 'Archive film',
+      title,
       pageUrl: page,
       itemUrl: page,
       snippet: [year, text(row.description, 600)].filter(Boolean).join(' · '),
       sourceName: 'archive.org',
+      // Some records have no year there, but the title often says it.
+      year: Number(year) || yearOf(title),
     })
     if (items.length >= limit) break
   }
@@ -203,12 +381,17 @@ export function parseNominatim(json: Json, limit = 20): MediaItem[] {
 
 const TIMEOUT = 9000
 
-async function getJson(url: string, headers: Record<string, string>, name: string): Promise<Json> {
+async function getJson(
+  url: string,
+  headers: Record<string, string>,
+  name: string,
+  timeout = TIMEOUT,
+): Promise<Json> {
   let response: Response
   try {
     response = await fetch(url, {
       headers,
-      signal: AbortSignal.timeout(TIMEOUT),
+      signal: AbortSignal.timeout(timeout),
     })
   } catch {
     throw new ProviderError(`The ${name} search did not answer. Try again.`)
@@ -232,6 +415,7 @@ export async function searchMedia(
   kind: Exclude<SearchKind, 'web'>,
   query: string,
   count: number,
+  years?: YearRange,
 ): Promise<MediaItem[]> {
   const limit = Math.max(1, Math.min(20, count))
   if (kind === 'images') {
@@ -248,7 +432,7 @@ export async function searchMedia(
       throw error
     }
   }
-  if (kind === 'oldmaps') return searchOldMaps(query, limit)
+  if (kind === 'oldmaps') return searchOldMaps(query, limit, years)
   if (kind === 'videos') {
     const search = `${query} AND mediatype:(movies)`
     const url = `https://archive.org/advancedsearch.php?q=${encodeURIComponent(search)}&fl[]=identifier&fl[]=title&fl[]=description&fl[]=year&rows=${limit}&page=1&output=json`

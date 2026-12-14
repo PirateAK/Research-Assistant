@@ -35,7 +35,7 @@ import {
 } from './db'
 import { imagesFromHtml, titleFromHtml } from './page'
 import { ProviderError, realProviders, type Providers } from './providers'
-import { searchMedia } from './media'
+import { searchMedia, type YearRange } from './media'
 import {
   blocksFromMedia,
   blocksFromResults,
@@ -143,6 +143,19 @@ async function readAllowed(
   }
 }
 
+/** The year limits a person typed in the From and To fields. */
+function yearsOf(fields: SearchFields): YearRange | undefined {
+  const year = (value: string): number | undefined => {
+    const match = /\b(1[5-9]\d{2}|20\d{2})\b/.exec(value ?? '')
+    return match ? Number(match[1]) : undefined
+  }
+  let from = year(fields.from)
+  let to = year(fields.to)
+  if (from === undefined && to === undefined) return undefined
+  if (from !== undefined && to !== undefined && from > to) [from, to] = [to, from]
+  return { from, to }
+}
+
 const readPin = (db: D1Database, owner: string) =>
   db
     .prepare('SELECT hash, salt FROM settings_locks WHERE owner_sub = ?')
@@ -152,8 +165,9 @@ const readPin = (db: D1Database, owner: string) =>
 const readString = (value: unknown, max: number): string =>
   typeof value === 'string' ? value.trim().slice(0, max) : ''
 
+// A field holds a full date, or a bare year for an old map search.
 const readDate = (value: unknown): string =>
-  typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : ''
+  typeof value === 'string' && /^(\d{4}-\d{2}-\d{2}|\d{4})$/.test(value) ? value : ''
 
 function readFields(raw: unknown, needText: boolean): SearchFields | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
@@ -634,8 +648,10 @@ export function createApp(
       } else {
         // Ask for more photos than needed: some results have lost their file.
         const wanted = kind === 'images' ? Math.min(20, fields.count * 2) : fields.count
+        // Old maps can keep only the plates from a chosen year range.
+        const years = kind === 'oldmaps' ? yearsOf(fields) : undefined
         seeds = filterSeeds(
-          blocksFromMedia(await searchMedia(kind, query, wanted)),
+          blocksFromMedia(await searchMedia(kind, query, wanted, years)),
           fields,
         )
       }

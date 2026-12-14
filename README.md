@@ -138,10 +138,15 @@ refused by the server.
 
 ### Historical maps
 
-**Find → Historical maps** finds old maps from Wikimedia Commons. The search
-adds `sanborn fire insurance map` to your words, so most results are Sanborn
-fire insurance maps. Each card shows the plate and its year. Press a card to
-read the plate at full size.
+**Find → Historical maps** finds old maps from three free sources: Wikimedia
+Commons, the Internet Archive, and the Library of Congress. The Library of
+Congress sometimes refuses a request, so it is left out when it does not
+answer. The search adds `sanborn fire insurance map` to your words, so most
+results are Sanborn fire insurance maps. Each card shows the plate and its year.
+Press a card to read the plate at full size.
+
+To keep one time span, type a year in **From year** and **To year** under
+Historical maps. A plate with no year is left out when a year range is set.
 
 ## Photos in a block
 

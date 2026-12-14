@@ -857,20 +857,34 @@ export function Workspace({
             </div>
             <div className="row">
               <label className="field">
-                <span>From</span>
+                <span>{fields.kind === 'oldmaps' ? 'From year' : 'From'}</span>
                 <input
-                  type="date"
-                  value={fields.from}
+                  type={fields.kind === 'oldmaps' ? 'number' : 'date'}
+                  min={fields.kind === 'oldmaps' ? 1500 : undefined}
+                  max={fields.kind === 'oldmaps' ? 2100 : undefined}
+                  placeholder={fields.kind === 'oldmaps' ? 'e.g. 1880' : undefined}
+                  value={
+                    fields.kind === 'oldmaps' && !/^\d{4}$/.test(fields.from)
+                      ? ''
+                      : fields.from
+                  }
                   onChange={(event) =>
                     setFields((current) => ({ ...current, from: event.target.value }))
                   }
                 />
               </label>
               <label className="field">
-                <span>To</span>
+                <span>{fields.kind === 'oldmaps' ? 'To year' : 'To'}</span>
                 <input
-                  type="date"
-                  value={fields.to}
+                  type={fields.kind === 'oldmaps' ? 'number' : 'date'}
+                  min={fields.kind === 'oldmaps' ? 1500 : undefined}
+                  max={fields.kind === 'oldmaps' ? 2100 : undefined}
+                  placeholder={fields.kind === 'oldmaps' ? 'e.g. 1930' : undefined}
+                  value={
+                    fields.kind === 'oldmaps' && !/^\d{4}$/.test(fields.to)
+                      ? ''
+                      : fields.to
+                  }
                   onChange={(event) =>
                     setFields((current) => ({ ...current, to: event.target.value }))
                   }
