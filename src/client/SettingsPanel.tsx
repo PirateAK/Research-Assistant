@@ -51,6 +51,15 @@ export function SettingsPanel({
           request, and the server uses them for that request only. Empty fields use the
           server keys, if any.
         </p>
+        {session.user && !session.owner && (
+          <p className="settings-note">
+            The server keys are private to the site owner. Make a free key at{" "}
+            <a href="https://exa.ai" target="_blank" rel="noreferrer">
+              exa.ai
+            </a>
+            , paste it in <strong>Search key</strong> and press <strong>Save keys</strong>.
+          </p>
+        )}
         <label className="field">
           <span>Search key (Exa) — {session.keys.search ? 'server key set' : 'needed for web search'}</span>
           <input
@@ -124,6 +133,12 @@ export function SettingsPanel({
             {session.mode === 'freebuff'
               ? 'Not signed in. Sign in from the workspace to keep searches and reports.'
               : 'This app has no sign-in set up. It runs with the local preview account.'}
+          </p>
+        )}
+        {session.mode === 'freebuff' && (
+          <p className="settings-note">
+            Server keys: {session.owner ? 'used for this account' : 'not used for this account'}
+            {session.user ? ` · account id ${session.user.sub}` : ''}
           </p>
         )}
         {session.mode === 'freebuff' && session.user && (
