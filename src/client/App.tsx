@@ -79,7 +79,7 @@ export function Workspace({
   const [undo, setUndo] = useState<Block | null>(null)
   const [editing, setEditing] = useState<{ id: string; heading: string; note: string } | null>(null)
   const [image, setImage] = useState<UploadedImage | null>(null)
-  const [picker, setPicker] = useState<Block | null>(null)
+  const [openPhoto, setOpenPhoto] = useState('')
   const [candidates, setCandidates] = useState<{ url: string; alt: string }[]>([])
   const [pickerBusy, setPickerBusy] = useState<'' | 'load' | 'save'>('')
   const [pickerError, setPickerError] = useState('')
@@ -353,7 +353,11 @@ export function Workspace({
   }
 
   async function openPicker(block: Block) {
-    setPicker(block)
+    if (openPhoto === block.id) {
+      setOpenPhoto('')
+      return
+    }
+    setOpenPhoto(block.id)
     setCandidates([])
     setPasteUrl('')
     setPickerError('')
@@ -385,7 +389,7 @@ export function Workspace({
         jsonPut({ url, alt }),
       )
       replaceBlock(result.block)
-      setPicker(null)
+      setOpenPhoto('')
       setNotice('Photo saved for this block.')
     } catch (e) {
       setPickerError(e instanceof Error ? e.message : 'Could not save that image.')
@@ -402,7 +406,7 @@ export function Workspace({
         method: 'DELETE',
       })
       replaceBlock(result.block)
-      setPicker(null)
+      setOpenPhoto('')
       setNotice('Photo removed.')
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not remove that photo.')
@@ -979,11 +983,16 @@ export function Workspace({
                       <button
                         type="button"
                         className="link"
+                        aria-expanded={openPhoto === block.id}
                         onClick={() => void openPicker(block)}
                       >
-                        {block.image ? 'Change photo' : 'Add photo'}
+                        {openPhoto === block.id
+                          ? 'Close photos'
+                          : block.image
+                            ? 'Change photo'
+                            : 'Add photo'}
                       </button>
-                      {block.image && (
+                      {block.image && openPhoto !== block.id && (
                         <button
                           type="button"
                           className="link danger"
@@ -994,6 +1003,62 @@ export function Workspace({
                       )}
                     </div>
                   </div>
+
+                  {openPhoto === block.id && (
+                    <div className="photo-strip">
+                      {pickerBusy === 'load' && (
+                        <p className="hint">Looking for photos on {block.sourceName}…</p>
+                      )}
+                      {pickerError && (
+                        <p role="alert" className="error">
+                          {pickerError}
+                        </p>
+                      )}
+                      {candidates.length > 0 && (
+                        <div className="image-row">
+                          {candidates.map((candidate) => (
+                            <button
+                              key={candidate.url}
+                              type="button"
+                              className="image-choice"
+                              disabled={pickerBusy !== ''}
+                              title={candidate.alt || 'Use this photo'}
+                              onClick={() =>
+                                void saveImage(block, candidate.url, candidate.alt)
+                              }
+                            >
+                              <img
+                                src={candidate.url}
+                                alt={candidate.alt || 'Photo from the page'}
+                                loading="lazy"
+                              />
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      <div className="photo-paste">
+                        <input
+                          value={pasteUrl}
+                          onChange={(event) => setPasteUrl(event.target.value)}
+                          placeholder="Or paste an image link: https://…"
+                          aria-label="Image link"
+                        />
+                        <button
+                          type="button"
+                          className="secondary"
+                          disabled={
+                            pickerBusy !== '' || !/^https?:\/\//i.test(pasteUrl.trim())
+                          }
+                          onClick={() => void saveImage(block, pasteUrl.trim())}
+                        >
+                          {pickerBusy === 'save' ? 'Saving…' : 'Use link'}
+                        </button>
+                      </div>
+                      <p className="hint">
+                        One photo stays in this block. The report shows only that one.
+                      </p>
+                    </div>
+                  )}
 
                   {editing?.id === block.id ? (
                     <div className="inline-editor">
@@ -1058,77 +1123,6 @@ export function Workspace({
           )}
         </section>
       </div>
-
-      {picker && (
-        <div
-          className="sheet"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Choose a photo"
-        >
-          <div className="sheet-card image-picker">
-            <div className="settings-head">
-              <h2>Photo for this block</h2>
-              <button type="button" className="quiet" onClick={() => setPicker(null)}>
-                Close
-              </button>
-            </div>
-            <p className="hint">
-              These photos come from {picker.sourceName}. Pick one. The report shows it with the
-              page name under it.
-            </p>
-            {pickerError && (
-              <p role="alert" className="error">
-                {pickerError}
-              </p>
-            )}
-            {pickerBusy === 'load' && <p className="hint">Looking for photos…</p>}
-            <div className="image-grid">
-              {candidates.map((candidate) => (
-                <button
-                  key={candidate.url}
-                  type="button"
-                  className="image-choice"
-                  disabled={pickerBusy !== ''}
-                  onClick={() => void saveImage(picker, candidate.url, candidate.alt)}
-                >
-                  <img src={candidate.url} alt={candidate.alt || 'Photo'} loading="lazy" />
-                </button>
-              ))}
-            </div>
-            <label className="field">
-              <span>Or paste an image link</span>
-              <input
-                value={pasteUrl}
-                onChange={(event) => setPasteUrl(event.target.value)}
-                placeholder="https://…/photo.jpg"
-              />
-            </label>
-            <div className="actions">
-              <button
-                type="button"
-                disabled={pickerBusy !== '' || !/^https?:\/\//i.test(pasteUrl.trim())}
-                onClick={() => void saveImage(picker, pasteUrl.trim())}
-              >
-                {pickerBusy === 'save' ? 'Saving…' : 'Use this link'}
-              </button>
-              {picker.image && (
-                <button
-                  type="button"
-                  className="secondary"
-                  disabled={pickerBusy !== ''}
-                  onClick={() => void removeImage(picker)}
-                >
-                  Remove photo
-                </button>
-              )}
-              <button type="button" className="quiet" onClick={() => setPicker(null)}>
-                No photo
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
 
       {guideOpen && (
         <div className="sheet" role="dialog" aria-modal="true" aria-label="Build a guide">

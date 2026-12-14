@@ -572,21 +572,30 @@ button.star.on {
   gap: 12px;
   align-items: center;
 }
-.image-picker .image-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
-  gap: 10px;
-  max-height: 44vh;
-  overflow-y: auto;
-  margin: 10px 0;
+.photo-strip {
+  background: var(--note-bg);
+  border-radius: 10px;
+  padding: 8px 10px;
+  margin: 6px 0;
+}
+.photo-strip .hint {
+  margin: 4px 0 0;
+}
+.image-row {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 2px 0 6px;
 }
 button.image-choice {
+  flex: 0 0 auto;
+  width: 82px;
+  height: 62px;
   padding: 0;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: 8px;
   overflow: hidden;
   background: var(--panel);
-  aspect-ratio: 4 / 3;
   min-height: 0;
 }
 button.image-choice img {
@@ -598,6 +607,14 @@ button.image-choice img {
 button.image-choice:hover {
   outline: 2px solid var(--link);
   outline-offset: 1px;
+}
+.photo-paste {
+  display: flex;
+  gap: 8px;
+}
+.photo-paste input {
+  flex: 1;
+  min-width: 0;
 }
 .block-actions {
   gap: 18px;
