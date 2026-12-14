@@ -138,7 +138,10 @@ export function SettingsPanel({
     }
   }
 
-  async function toggleKind(kind: 'images' | 'videos' | 'maps', value: boolean) {
+  async function toggleKind(
+    kind: 'images' | 'videos' | 'maps' | 'oldmaps',
+    value: boolean,
+  ) {
     setAllowed({ ...allowed, [kind]: value })
     try {
       const next = await request<Session['allowed']>(
@@ -398,7 +401,7 @@ export function SettingsPanel({
               stays on.
             </p>
             <div className="switch-list">
-              {(['images', 'videos', 'maps'] as const).map((kind) => (
+              {(['images', 'videos', 'maps', 'oldmaps'] as const).map((kind) => (
                 <label key={kind} className="inline toggle">
                   <input
                     type="checkbox"
@@ -410,7 +413,9 @@ export function SettingsPanel({
                       ? 'Image search'
                       : kind === 'videos'
                         ? 'Video search'
-                        : 'Map search'}
+                        : kind === 'maps'
+                          ? 'Map search'
+                          : 'Historical map search'}
                   </span>
                 </label>
               ))}

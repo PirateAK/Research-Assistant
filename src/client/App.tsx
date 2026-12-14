@@ -20,6 +20,16 @@ const kindHint: Record<SearchKind, string> = {
   images: 'Finds openly licensed photos. Each photo becomes a block.',
   videos: 'Finds free films from the Internet Archive.',
   maps: 'Finds places on OpenStreetMap.',
+  oldmaps:
+    'Finds old maps, mostly Sanborn fire insurance maps, from Wikimedia Commons.',
+}
+
+const kindLabel: Record<SearchKind, string> = {
+  web: 'web',
+  images: 'images',
+  videos: 'videos',
+  maps: 'maps',
+  oldmaps: 'old maps',
 }
 
 /** Pick a page size that fits the window, so the list needs no scroll. */
@@ -767,6 +777,9 @@ export function Workspace({
                 {session.allowed.images && <option value="images">Images</option>}
                 {session.allowed.videos && <option value="videos">Videos</option>}
                 {session.allowed.maps && <option value="maps">Maps</option>}
+                {session.allowed.oldmaps && (
+                  <option value="oldmaps">Historical maps</option>
+                )}
               </select>
             </label>
           </div>
@@ -945,7 +958,7 @@ export function Workspace({
                 {busy === 'search'
                   ? 'Searching…'
                   : fields.kind && fields.kind !== 'web'
-                    ? `Search ${fields.kind}`
+                    ? `Search ${kindLabel[fields.kind]}`
                     : 'Search web'}
               </button>
               <button

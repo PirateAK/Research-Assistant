@@ -87,11 +87,19 @@ export function parseCommons(json: Json, limit = 20): MediaItem[] {
     const title =
       field('ObjectName') || clean(page.title, 300).replace(/^File:/i, '') || 'Photo'
     const licence = field('LicenseShortName')
+    // Some records repeat the maker name twice in a row.
+    const maker = field('Artist').replace(/(.{6,})\1/, '$1')
+    const year = /\b(1[6-9]\d{2}|20\d{2})\b/.exec(field('DateTimeOriginal'))?.[1] ?? ''
     items.push({
       title,
       pageUrl,
       itemUrl: image,
-      snippet: [field('Artist'), licence ? `Licence ${licence}` : '', 'Wikimedia Commons']
+      snippet: [
+        year ? `Made in ${year}` : '',
+        maker,
+        licence ? `Licence ${licence}` : '',
+        'Wikimedia Commons',
+      ]
         .filter(Boolean)
         .join(' · '),
       sourceName: 'commons.wikimedia.org',
@@ -115,6 +123,31 @@ async function searchCommons(query: string, limit: number): Promise<MediaItem[]>
     ),
     limit,
   )
+}
+
+/** Old maps, mostly the Sanborn fire insurance maps, from Wikimedia Commons. */
+async function searchOldMaps(query: string, limit: number): Promise<MediaItem[]> {
+  const search = `sanborn fire insurance map ${query}`
+  const url = `https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(search)}&gsrlimit=${limit * 2}&prop=imageinfo&iiprop=url|extmetadata&iiurlwidth=1600`
+  const items = parseCommons(
+    await getJson(
+      url,
+      {
+        accept: 'application/json',
+        'user-agent': 'SearchBlocks/1.0 (student research tool)',
+      },
+      'old map',
+    ),
+    limit * 2,
+  )
+  // Keep the maps of the old kind when the answer has other files in it.
+  const maps = items.filter((item) => /sanborn/i.test(item.title))
+  return (maps.length ? maps : items).slice(0, limit).map((item) => {
+    // The file name names the city, the year and the sheet.
+    const name = item.pageUrl.split('/wiki/File:')[1]?.replace(/_/g, ' ') ?? ''
+    const title = name || item.title
+    return { ...item, title: title.replace(/\s+/g, ' ').slice(0, 300) }
+  })
 }
 
 /** Internet Archive: films and clips that are free to watch. */
@@ -215,6 +248,7 @@ export async function searchMedia(
       throw error
     }
   }
+  if (kind === 'oldmaps') return searchOldMaps(query, limit)
   if (kind === 'videos') {
     const search = `${query} AND mediatype:(movies)`
     const url = `https://archive.org/advancedsearch.php?q=${encodeURIComponent(search)}&fl[]=identifier&fl[]=title&fl[]=description&fl[]=year&rows=${limit}&page=1&output=json`

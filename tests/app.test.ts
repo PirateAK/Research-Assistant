@@ -808,6 +808,63 @@ test('a busy photo search still returns photos from Wikimedia Commons', async ()
   }
 })
 
+test('an old map search shows Sanborn maps with their year', async () => {
+  const realFetch = globalThis.fetch
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input instanceof Request ? input.url : input)
+    if (url.includes('upload.wikimedia.org'))
+      return new Response(
+        Uint8Array.from(
+          atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='),
+          (char) => char.charCodeAt(0),
+        ),
+        { headers: { 'content-type': 'image/png' } },
+      )
+    if (url.includes('commons.wikimedia.org'))
+      return Response.json({
+        query: {
+          pages: [
+            {
+              title: 'File:Sanborn Fire Insurance Map from Alexandria, 1902, Sheet 1.jpg',
+              imageinfo: [
+                {
+                  thumburl: 'https://upload.wikimedia.org/sanborn.jpg',
+                  descriptionurl:
+                    'https://commons.wikimedia.org/wiki/File:Sanborn_Fire_Insurance_Map_from_Alexandria,_1902,_Sheet_1.jpg',
+                  extmetadata: {
+                    DateTimeOriginal: { value: '1902-01-01' },
+                    Artist: { value: 'Unknown authorUnknown author' },
+                    LicenseShortName: { value: 'Public domain' },
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      })
+    return new Response('not found', { status: 404 })
+  }) as typeof fetch
+
+  try {
+    const response = await call('/api/searches', 'alice', 'POST', {
+      fields: { ...fields, kind: 'oldmaps', text: 'Alexandria Virginia' },
+    })
+    expect(response.status).toBe(201)
+    const body = (await response.json()) as {
+      search: {
+        blocks: { heading: string; sourceName: string; image: unknown }[]
+      }
+    }
+    expect(body.search.blocks).toHaveLength(1)
+    const block = body.search.blocks[0]!
+    expect(block.sourceName).toBe('commons.wikimedia.org')
+    expect(block.heading).toContain('1902')
+    expect(block.image).not.toBeNull()
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
 test('blocked sites and words stay out of new searches', async () => {
   webResults = [
     { title: 'Good page', url: 'https://good.example/one', snippet: 'clean text', publishedAt: null },

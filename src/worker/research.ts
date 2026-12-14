@@ -31,6 +31,7 @@ const kindWords: Record<Exclude<SearchKind, 'web'>, string> = {
   images: 'images of',
   videos: 'videos of',
   maps: 'maps of',
+  oldmaps: 'old maps of',
 }
 
 export function buildQuery(fields: SearchFields): string {

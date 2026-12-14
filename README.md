@@ -132,8 +132,16 @@ Photos come from Openverse. When Openverse is busy, the search uses Wikimedia
 Commons instead. Films come from the Internet Archive. Places come from
 OpenStreetMap.
 
-**Settings → Searches you allow** turns image, video or map search off for the
-account. A turned-off search leaves the Find list and is refused by the server.
+**Settings → Searches you allow** turns image, video, map or historical map
+search off for the account. A turned-off search leaves the Find list and is
+refused by the server.
+
+### Historical maps
+
+**Find → Historical maps** finds old maps from Wikimedia Commons. The search
+adds `sanborn fire insurance map` to your words, so most results are Sanborn
+fire insurance maps. Each card shows the plate and its year. Press a card to
+read the plate at full size.
 
 ## Photos in a block
 

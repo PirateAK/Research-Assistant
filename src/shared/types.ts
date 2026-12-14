@@ -6,12 +6,12 @@ export type Session = {
   /** True when a PIN protects this account's Settings. */
   settingsLocked: boolean
   /** Which extra searches this account allows. */
-  allowed: { images: boolean; videos: boolean; maps: boolean }
+  allowed: { images: boolean; videos: boolean; maps: boolean; oldmaps: boolean }
   database: boolean
   keys: { search: boolean; image: boolean; email: boolean }
 }
 
-export type SearchKind = 'web' | 'images' | 'videos' | 'maps'
+export type SearchKind = 'web' | 'images' | 'videos' | 'maps' | 'oldmaps'
 
 /** Sites and words this account does not want in its results. */
 export type Filters = {

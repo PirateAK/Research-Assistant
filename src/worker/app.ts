@@ -139,6 +139,7 @@ async function readAllowed(
     images: !off.has('images'),
     videos: !off.has('videos'),
     maps: !off.has('maps'),
+    oldmaps: !off.has('oldmaps'),
   }
 }
 
@@ -159,7 +160,7 @@ function readFields(raw: unknown, needText: boolean): SearchFields | null {
   const input = raw as Record<string, unknown>
   const kind = input.kind as SearchFields['kind']
   const fields: SearchFields = {
-    kind: ['images', 'videos', 'maps'].includes(kind) ? kind : 'web',
+    kind: ['images', 'videos', 'maps', 'oldmaps'].includes(kind) ? kind : 'web',
     text: readString(input.text, MAX.text),
     names: readString(input.names, MAX.names),
     location: readString(input.location, MAX.location),
@@ -523,7 +524,12 @@ export function createApp(
     const user = await authenticate(c.req.raw, c.env)
     const keyed = requestEnv(c.req.raw, c.env, user)
     let settingsLocked = false
-    let allowed: Session['allowed'] = { images: true, videos: true, maps: true }
+    let allowed: Session['allowed'] = {
+      images: true,
+      videos: true,
+      maps: true,
+      oldmaps: true,
+    }
     if (user && c.env.DB) {
       try {
         settingsLocked = Boolean(await readPin(c.env.DB, user.sub))
@@ -664,7 +670,7 @@ export function createApp(
     if (kind === 'images') seeds = seeds.slice(0, 12)
     const blockIds = await insertBlocks(db, owner, id, seeds, query, now)
     let kept = seeds.length
-    if (kind === 'images') {
+    if (kind === 'images' || kind === 'oldmaps') {
       const saved = await attachPhotos(c.env, db, owner, seeds, blockIds)
       // Keep the asked number of blocks that have a picture, and drop the rest.
       const withPhoto = blockIds.filter((blockId) => saved.has(blockId))
@@ -700,8 +706,14 @@ export function createApp(
           ? 'film'
           : kind === 'maps'
             ? 'place'
-            : 'source'
-    const plural = noun === 'place' ? 'places' : `${noun}s`
+            : kind === 'oldmaps'
+              ? 'old map'
+              : 'source'
+    const plural = noun === 'place'
+      ? 'places'
+      : noun === 'old map'
+        ? 'old maps'
+        : `${noun}s`
     return c.json(
       {
         search,
@@ -1000,7 +1012,7 @@ export function createApp(
       kind?: unknown
       allowed?: unknown
     } | null
-    const kind = ['images', 'videos', 'maps'].includes(String(body?.kind))
+    const kind = ['images', 'videos', 'maps', 'oldmaps'].includes(String(body?.kind))
       ? String(body?.kind)
       : ''
     if (!kind) return c.json({ error: 'Choose a search to change.' }, 400)
