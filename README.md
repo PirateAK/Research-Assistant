@@ -6,6 +6,17 @@ and save it as a PDF for your research notes. Sharing is the PDF itself: the
 app has no share links. An **Invite** button emails the app link to another
 student.
 
+## Live site
+
+https://search-blocks-uyoc2f.freebuff.site
+
+Sign in with Freebuff. The site has its own database and image store. Keys are
+not on the server: add them in **Settings** on each device.
+
+To publish a new build, run `bun run build`, then deploy this site again from
+the Sites panel in Freebuff Desktop. `deploy.json` points the upload at
+`dist/search_blocks/index.js` and `dist/client`.
+
 ## Start and check
 
 ```sh
