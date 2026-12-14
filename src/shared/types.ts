@@ -3,11 +3,19 @@ export type Session = {
   mode: 'local' | 'freebuff' | 'setup'
   /** True when this account may use the server keys. */
   owner: boolean
+  /** True when a PIN protects this account's Settings. */
+  settingsLocked: boolean
   database: boolean
   keys: { search: boolean; image: boolean; email: boolean }
 }
 
 export type SearchKind = 'web' | 'images' | 'videos' | 'maps'
+
+/** Sites and words this account does not want in its results. */
+export type Filters = {
+  sites: string[]
+  keywords: string[]
+}
 
 export type SearchFields = {
   kind: SearchKind

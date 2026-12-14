@@ -26,6 +26,14 @@ const kindHint: Record<SearchKind, string> = {
 const pageSizeFor = (width: number, height: number) =>
   width < 600 ? 1 : height >= 1000 ? 3 : 2
 
+const hostOf = (value: string): string => {
+  try {
+    return new URL(value).hostname.replace(/^www\./, '').toLowerCase()
+  } catch {
+    return ''
+  }
+}
+
 /** The result a block came from: the one with the block's own address. */
 const mainItem = (block: Block) =>
   block.items.find((item) => item.url === block.url) ?? block.items[0]
@@ -145,6 +153,7 @@ export function Workspace({
     snippet: string
   } | null>(null)
   const [image, setImage] = useState<UploadedImage | null>(null)
+  const [blockedSites, setBlockedSites] = useState<string[]>([])
   const [openPhoto, setOpenPhoto] = useState('')
   const [candidates, setCandidates] = useState<{ url: string; alt: string }[]>([])
   const [pickerBusy, setPickerBusy] = useState<'' | 'load' | 'save'>('')
@@ -163,6 +172,48 @@ export function Workspace({
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not load your searches.')
       return []
+    }
+  }
+
+  async function loadBlocked() {
+    try {
+      const result = await request<{ sites: string[] }>('/api/filters')
+      setBlockedSites(result.sites)
+    } catch {
+      // The block list is optional; searching still works without it.
+    }
+  }
+
+  const isBlocked = (block: Block) => {
+    const host = hostOf(block.url)
+    return blockedSites.some((site) => host === site || host.endsWith(`.${site}`))
+  }
+
+  async function toggleSite(block: Block) {
+    const host = hostOf(block.url)
+    if (!host) return
+    const listed = blockedSites.find(
+      (site) => host === site || host.endsWith(`.${site}`),
+    )
+    setError('')
+    try {
+      if (listed) {
+        const result = await request<{ sites: string[] }>(
+          `/api/filters?kind=site&value=${encodeURIComponent(listed)}`,
+          { method: 'DELETE' },
+        )
+        setBlockedSites(result.sites)
+        setNotice(`Unblocked ${listed}. New searches include it again.`)
+      } else {
+        const result = await request<{ sites: string[] }>(
+          '/api/filters',
+          jsonPost({ kind: 'site', value: host }),
+        )
+        setBlockedSites(result.sites)
+        setNotice(`Blocked ${host}. New searches skip it. Change it in Settings.`)
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not change the block list.')
     }
   }
 
@@ -207,6 +258,7 @@ export function Workspace({
     if (!enabled) return
     void (async () => {
       void loadReports()
+      void loadBlocked()
       const searches = await loadList()
       if (searches[0]) await loadSearch(searches[0].id)
     })()
@@ -1250,6 +1302,14 @@ export function Workspace({
                   ) : null}
 
                   <div className="block-actions">
+                    <button
+                      type="button"
+                      className="link"
+                      aria-pressed={isBlocked(block)}
+                      onClick={() => void toggleSite(block)}
+                    >
+                      {isBlocked(block) ? 'Unblock site' : 'Block site'}
+                    </button>
                     <button
                       type="button"
                       className="link"

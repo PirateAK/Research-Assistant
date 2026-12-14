@@ -693,3 +693,55 @@ test('photos, films and places are read from their answers', () => {
   expect(places[0]!.pageUrl).toContain('mlat=-36.85')
   expect(places[0]!.snippet).toContain('OpenStreetMap')
 })
+
+test('blocked sites and words stay out of new searches', async () => {
+  webResults = [
+    { title: 'Good page', url: 'https://good.example/one', snippet: 'clean text', publishedAt: null },
+    { title: 'Spam page', url: 'https://spam.example/two', snippet: 'buy now', publishedAt: null },
+    { title: 'Word page', url: 'https://other.example/three', snippet: 'contains cricket', publishedAt: null },
+  ]
+  const added = await call('/api/filters', 'alice', 'POST', {
+    kind: 'site',
+    value: 'https://www.spam.example/page',
+  })
+  expect(added.status).toBe(200)
+  const withSite = (await added.json()) as { sites: string[] }
+  expect(withSite.sites).toContain('spam.example')
+
+  await call('/api/filters', 'alice', 'POST', { kind: 'keyword', value: 'Cricket' })
+
+  const created = (await (
+    await call('/api/searches', 'alice', 'POST', { fields })
+  ).json()) as { search: { blocks: { url: string }[] } }
+  const urls = created.search.blocks.map((block) => block.url)
+  expect(urls).toContain('https://good.example/one')
+  expect(urls).not.toContain('https://spam.example/two')
+  expect(urls).not.toContain('https://other.example/three')
+
+  const list = (await (await call('/api/filters', 'alice')).json()) as {
+    keywords: string[]
+  }
+  expect(list.keywords).toContain('cricket')
+})
+
+test('a PIN locks Settings for the account', async () => {
+  const set = await call('/api/settings/pin', 'alice', 'POST', { pin: '2468' })
+  expect(set.status).toBe(200)
+
+  const session = (await (await call('/api/session', 'alice')).json()) as {
+    settingsLocked: boolean
+  }
+  expect(session.settingsLocked).toBe(true)
+
+  expect((await call('/api/settings/pin/check', 'alice', 'POST', { pin: '0000' })).status).toBe(403)
+  expect((await call('/api/settings/pin/check', 'alice', 'POST', { pin: '2468' })).status).toBe(200)
+  // A change needs the current PIN; a wrong one is refused.
+  expect((await call('/api/settings/pin', 'alice', 'POST', { pin: '1111' })).status).toBe(400)
+  expect(
+    (await call('/api/settings/pin', 'alice', 'POST', { pin: '1111', current: '0000' }))
+      .status,
+  ).toBe(403)
+
+  const removed = await call('/api/settings/pin', 'alice', 'DELETE', { pin: '2468' })
+  expect(removed.status).toBe(200)
+})

@@ -2,7 +2,15 @@ import { isSameOriginRequest } from '@freebuff/auth'
 import type { FreebuffUser } from '@freebuff/auth'
 import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
-import type { Block, BlockImage, Report, Search, SearchFields, Session } from '../shared/types'
+import type {
+  Block,
+  BlockImage,
+  Filters,
+  Report,
+  Search,
+  SearchFields,
+  Session,
+} from '../shared/types'
 import { emptySearchFields } from '../shared/types'
 import {
   appOrigin,
@@ -66,6 +74,60 @@ const BROWSER_HEADERS = {
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36 SearchBlocks/1.0',
   accept: 'text/html,application/xhtml+xml',
 }
+
+const hostOfUrl = (value: string): string => {
+  try {
+    return new URL(value).hostname.replace(/^www\./, '').toLowerCase()
+  } catch {
+    return ''
+  }
+}
+
+/** "example.com", "https://www.example.com/page" and "example.com/page" all match. */
+const siteOf = (value: string): string => {
+  const raw = value.trim().toLowerCase()
+  if (!raw) return ''
+  return hostOfUrl(/^[a-z]+:\/\//.test(raw) ? raw : `https://${raw}`).slice(0, 120)
+}
+
+const wordOf = (value: string): string => value.trim().toLowerCase().slice(0, 60)
+
+const sameSite = (host: string, site: string): boolean =>
+  Boolean(host) && (host === site || host.endsWith(`.${site}`))
+
+const randomHex = (): string =>
+  Array.from(crypto.getRandomValues(new Uint8Array(12)))
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('')
+
+async function hashPin(pin: string, salt: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(`${salt}:${pin}`),
+  )
+  return Array.from(new Uint8Array(digest))
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('')
+}
+
+async function loadFilters(db: D1Database, owner: string): Promise<Filters> {
+  const rows = await db
+    .prepare('SELECT kind, value FROM filters WHERE owner_sub = ? ORDER BY value ASC')
+    .bind(owner)
+    .all<{ kind: string; value: string }>()
+  return {
+    sites: rows.results.filter((row) => row.kind === 'site').map((row) => row.value),
+    keywords: rows.results
+      .filter((row) => row.kind === 'keyword')
+      .map((row) => row.value),
+  }
+}
+
+const readPin = (db: D1Database, owner: string) =>
+  db
+    .prepare('SELECT hash, salt FROM settings_locks WHERE owner_sub = ?')
+    .bind(owner)
+    .first<{ hash: string; salt: string }>()
 
 const readString = (value: unknown, max: number): string =>
   typeof value === 'string' ? value.trim().slice(0, max) : ''
@@ -441,9 +503,18 @@ export function createApp(
   app.get('/api/session', async (c) => {
     const user = await authenticate(c.req.raw, c.env)
     const keyed = requestEnv(c.req.raw, c.env, user)
+    let settingsLocked = false
+    if (user && c.env.DB) {
+      try {
+        settingsLocked = Boolean(await readPin(c.env.DB, user.sub))
+      } catch {
+        settingsLocked = false
+      }
+    }
     const session: Session = {
       user,
       owner: isOwner(user, c.env),
+      settingsLocked,
       mode: isLocalPreview(c.req.raw, c.env)
         ? 'local'
         : c.env.FREEBUFF_CLIENT_ID && c.env.APP_ORIGIN
@@ -471,6 +542,8 @@ export function createApp(
   )
   app.use('/api/reports', bodyLimit({ maxSize: 128 * 1024, onError: tooLarge }))
   app.use('/api/invite', bodyLimit({ maxSize: 8 * 1024, onError: tooLarge }))
+  app.use('/api/filters', bodyLimit({ maxSize: 8 * 1024, onError: tooLarge }))
+  app.use('/api/settings/*', bodyLimit({ maxSize: 8 * 1024, onError: tooLarge }))
 
   app.get('/api/searches', async (c) => {
     const rows = await c
@@ -540,6 +613,19 @@ export function createApp(
     const id = crypto.randomUUID()
     const owner = c.get('user').sub
     const db = c.get('db')
+    // Leave out the sites and words this account blocked in Settings.
+    const filters = await loadFilters(db, owner)
+    if (filters.sites.length || filters.keywords.length) {
+      seeds = seeds.filter((seed) => {
+        const host = hostOfUrl(seed.url)
+        if (filters.sites.some((site) => sameSite(host, site))) return false
+        const text =
+          `${seed.heading}\n${seed.items
+            .map((item) => `${item.title} ${item.snippet}`)
+            .join('\n')}`.toLowerCase()
+        return !filters.keywords.some((word) => text.includes(word))
+      })
+    }
     await db
       .prepare(
         `INSERT INTO searches (id, owner_sub, name, fields, image_upload_id, created_at, updated_at)
@@ -825,6 +911,114 @@ export function createApp(
       c.req.param('id'),
     )
     return c.json({ block })
+  })
+
+  app.get('/api/filters', async (c) =>
+    c.json(await loadFilters(c.get('db'), c.get('user').sub)),
+  )
+
+  app.post('/api/filters', async (c) => {
+    const body = (await c.req.json().catch(() => null)) as {
+      kind?: unknown
+      value?: unknown
+    } | null
+    const kind =
+      body?.kind === 'site' ? 'site' : body?.kind === 'keyword' ? 'keyword' : ''
+    if (!kind) return c.json({ error: 'Use site or keyword.' }, 400)
+    const value =
+      kind === 'site'
+        ? siteOf(String(body?.value ?? ''))
+        : wordOf(String(body?.value ?? ''))
+    if (!value)
+      return c.json(
+        { error: kind === 'site' ? 'Add a site address.' : 'Add a word.' },
+        400,
+      )
+    if (kind === 'site' && !value.includes('.'))
+      return c.json({ error: 'Add a site address like example.com.' }, 400)
+    const owner = c.get('user').sub
+    const db = c.get('db')
+    const count = await db
+      .prepare('SELECT COUNT(*) AS total FROM filters WHERE owner_sub = ?')
+      .bind(owner)
+      .first<{ total: number }>()
+    if ((count?.total ?? 0) >= 200)
+      return c.json({ error: 'The block list is full. Remove an entry first.' }, 400)
+    await db
+      .prepare(
+        'INSERT OR IGNORE INTO filters (id, owner_sub, kind, value, created_at) VALUES (?, ?, ?, ?, ?)',
+      )
+      .bind(crypto.randomUUID(), owner, kind, value, Date.now())
+      .run()
+    return c.json(await loadFilters(db, owner))
+  })
+
+  app.delete('/api/filters', async (c) => {
+    const rawKind = c.req.query('kind')
+    const kind = rawKind === 'site' ? 'site' : rawKind === 'keyword' ? 'keyword' : ''
+    const value = (c.req.query('value') ?? '').trim().toLowerCase().slice(0, 120)
+    if (!kind || !value)
+      return c.json({ error: 'Choose an entry to remove.' }, 400)
+    const owner = c.get('user').sub
+    const db = c.get('db')
+    await db
+      .prepare('DELETE FROM filters WHERE owner_sub = ? AND kind = ? AND value = ?')
+      .bind(owner, kind, value)
+      .run()
+    return c.json(await loadFilters(db, owner))
+  })
+
+  app.post('/api/settings/pin', async (c) => {
+    const body = (await c.req.json().catch(() => null)) as {
+      pin?: unknown
+      current?: unknown
+    } | null
+    const pin = readString(body?.pin, 40)
+    const current = readString(body?.current, 40)
+    if (pin.length < 4)
+      return c.json({ error: 'Use a PIN of 4 to 40 characters.' }, 400)
+    const owner = c.get('user').sub
+    const db = c.get('db')
+    const existing = await readPin(db, owner)
+    if (existing) {
+      if (!current) return c.json({ error: 'Add your current PIN.' }, 400)
+      if ((await hashPin(current, existing.salt)) !== existing.hash)
+        return c.json({ error: 'That PIN is not correct.' }, 403)
+    }
+    const salt = randomHex()
+    await db
+      .prepare(
+        `INSERT INTO settings_locks (owner_sub, hash, salt, created_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT(owner_sub) DO UPDATE SET hash = excluded.hash, salt = excluded.salt`,
+      )
+      .bind(owner, await hashPin(pin, salt), salt, Date.now())
+      .run()
+    return c.json({ ok: true, settingsLocked: true })
+  })
+
+  app.post('/api/settings/pin/check', async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { pin?: unknown } | null
+    const pin = readString(body?.pin, 40)
+    const row = await readPin(c.get('db'), c.get('user').sub)
+    if (!row) return c.json({ ok: true, settingsLocked: false })
+    if (!pin || (await hashPin(pin, row.salt)) !== row.hash)
+      return c.json({ error: 'That PIN is not correct.' }, 403)
+    return c.json({ ok: true, settingsLocked: true })
+  })
+
+  app.delete('/api/settings/pin', async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { pin?: unknown } | null
+    const pin = readString(body?.pin, 40)
+    const owner = c.get('user').sub
+    const db = c.get('db')
+    const row = await readPin(db, owner)
+    if (row && (!pin || (await hashPin(pin, row.salt)) !== row.hash))
+      return c.json({ error: 'That PIN is not correct.' }, 403)
+    await db
+      .prepare('DELETE FROM settings_locks WHERE owner_sub = ?')
+      .bind(owner)
+      .run()
+    return c.json({ ok: true, settingsLocked: false })
   })
 
   // Photos offered by one source page, for the picker under a block.

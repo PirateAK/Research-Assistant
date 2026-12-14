@@ -107,6 +107,20 @@ and then the page's own photo. A result with no picture at all is dropped, so
 every image block shows a picture. The report says "Find: images" (or videos,
 maps).
 
+## Blocked sites and words
+
+Under a block, **Block site** adds that site to your block list. Press
+**Unblock site** to take it out. **Settings → Blocked sites and words** shows
+the list and adds words. A new search leaves out blocked sites and any result
+that has a blocked word. The list belongs to the account.
+
+## Settings lock
+
+A PIN can protect Settings. With a PIN set, Settings shows only a PIN box until
+the PIN is entered. The unlock lasts for that browser tab. A new account sets
+its own PIN under **Settings lock**. A forgotten PIN can only be removed in the
+database; the app cannot recover it.
+
 ## Photos in a block
 
 Each block can hold one photo from its source page. Press **Add photo** under

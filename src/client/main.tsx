@@ -49,6 +49,14 @@ function Root() {
     return () => media.removeEventListener('change', listener)
   }, [theme])
 
+  async function refreshSession() {
+    try {
+      setSession(await request<Session>('/api/session'))
+    } catch {
+      // The panel keeps its own copy of the lock state.
+    }
+  }
+
   function saveUserSettings(next: Settings) {
     saveSettings(next)
     setSettings(next)
@@ -115,6 +123,7 @@ function Root() {
           theme={theme}
           onSave={saveUserSettings}
           onTheme={chooseTheme}
+          onRefresh={refreshSession}
           onClose={() => setSettingsOpen(false)}
         />
       )}

@@ -73,6 +73,20 @@ const schema = [
     created_at INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS images_block ON block_images(block_id)`,
+  `CREATE TABLE IF NOT EXISTS filters (
+    id TEXT PRIMARY KEY,
+    owner_sub TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    value TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS filters_unique ON filters(owner_sub, kind, value)`,
+  `CREATE TABLE IF NOT EXISTS settings_locks (
+    owner_sub TEXT PRIMARY KEY,
+    hash TEXT NOT NULL,
+    salt TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  )`,
 ]
 
 // Tables made before a column existed need the column added once.
