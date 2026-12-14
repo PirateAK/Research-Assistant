@@ -5,6 +5,7 @@ dist/
 .freebuff/
 .env
 .env.*
+.secrets-tmp/
 .dev.vars
 !.env.example
 site.json
