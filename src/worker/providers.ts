@@ -34,6 +34,8 @@ export class ProviderError extends Error {
   constructor(
     message: string,
     readonly status: 502 | 503 = 502,
+    /** True when the source is busy and another source may answer instead. */
+    readonly busy = false,
   ) {
     super(message)
     this.name = 'ProviderError'

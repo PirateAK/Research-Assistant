@@ -77,7 +77,13 @@ export function filterSeeds(seeds: BlockSeed[], fields: SearchFields): BlockSeed
 
 /** One block per photo, film or place. */
 export function blocksFromMedia(items: MediaItem[]): BlockSeed[] {
-  return items.map((item) => ({
+  // One block per source page, even when two sources find the same page.
+  const seen = new Set<string>()
+  return items.filter((item) => {
+    if (!item.pageUrl || seen.has(item.pageUrl)) return false
+    seen.add(item.pageUrl)
+    return true
+  }).map((item) => ({
     sourceName: item.sourceName,
     url: item.pageUrl,
     heading: item.title.slice(0, 300),

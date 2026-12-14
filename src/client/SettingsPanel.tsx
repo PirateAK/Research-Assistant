@@ -44,6 +44,7 @@ export function SettingsPanel({
   const [confirmPin, setConfirmPin] = useState('')
   const [lockError, setLockError] = useState('')
   const [filters, setFilters] = useState<Filters>(EMPTY_FILTERS)
+  const [allowed, setAllowed] = useState(session.allowed)
   const [filtersOpen, setFiltersOpen] = useState(false)
   const [word, setWord] = useState('')
   const [site, setSite] = useState('')
@@ -134,6 +135,21 @@ export function SettingsPanel({
       await onRefresh()
     } catch (e) {
       setLockError(e instanceof Error ? e.message : 'Could not remove the lock.')
+    }
+  }
+
+  async function toggleKind(kind: 'images' | 'videos' | 'maps', value: boolean) {
+    setAllowed({ ...allowed, [kind]: value })
+    try {
+      const next = await request<Session['allowed']>(
+        '/api/prefs',
+        jsonPost({ kind, allowed: value }),
+      )
+      setAllowed(next)
+      await onRefresh()
+    } catch (e) {
+      setLockError(e instanceof Error ? e.message : 'Could not change that search.')
+      setAllowed({ ...allowed, [kind]: !value })
     }
   }
 
@@ -375,6 +391,30 @@ export function SettingsPanel({
                 </form>
               </div>
             )}
+
+            <h3>Searches you allow</h3>
+            <p className="settings-note">
+              Turn a search off to remove it from the Find list. Web page search always
+              stays on.
+            </p>
+            <div className="switch-list">
+              {(['images', 'videos', 'maps'] as const).map((kind) => (
+                <label key={kind} className="inline toggle">
+                  <input
+                    type="checkbox"
+                    checked={allowed[kind]}
+                    onChange={(event) => void toggleKind(kind, event.target.checked)}
+                  />
+                  <span>
+                    {kind === 'images'
+                      ? 'Image search'
+                      : kind === 'videos'
+                        ? 'Video search'
+                        : 'Map search'}
+                  </span>
+                </label>
+              ))}
+            </div>
 
             <h3>Settings lock</h3>
             {hasLock ? (

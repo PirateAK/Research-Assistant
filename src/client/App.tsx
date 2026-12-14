@@ -26,6 +26,30 @@ const kindHint: Record<SearchKind, string> = {
 const pageSizeFor = (width: number, height: number) =>
   width < 600 ? 1 : height >= 1000 ? 3 : 2
 
+/** A film's playable page on the Internet Archive. */
+const archiveEmbedOf = (url: string): string => {
+  const match = /archive\.org\/details\/([^/?#]+)/.exec(url)
+  return match ? `https://archive.org/embed/${match[1]}` : ''
+}
+
+/** The poster picture of a film on the Internet Archive. */
+const archiveThumbOf = (url: string): string => {
+  const match = /archive\.org\/details\/([^/?#]+)/.exec(url)
+  return match ? `https://archive.org/services/img/${match[1]}` : ''
+}
+
+/** A small map around the place in an OpenStreetMap link. */
+const mapEmbedOf = (url: string): string => {
+  const lat = Number(/mlat=(-?[\d.]+)/.exec(url)?.[1])
+  const lon = Number(/mlon=(-?[\d.]+)/.exec(url)?.[1])
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return ''
+  const step = 0.02
+  const box = [lon - step, lat - step, lon + step, lat + step]
+    .map((value) => value.toFixed(4))
+    .join('%2C')
+  return `https://www.openstreetmap.org/export/embed.html?bbox=${box}&layer=mapnik&marker=${lat}%2C${lon}`
+}
+
 const hostOf = (value: string): string => {
   try {
     return new URL(value).hostname.replace(/^www\./, '').toLowerCase()
@@ -155,6 +179,8 @@ export function Workspace({
   const [image, setImage] = useState<UploadedImage | null>(null)
   const [blockedSites, setBlockedSites] = useState<string[]>([])
   const [openPhoto, setOpenPhoto] = useState('')
+  const [viewer, setViewer] = useState<Block | null>(null)
+  const [viewerOpen, setViewerOpen] = useState(false)
   const [candidates, setCandidates] = useState<{ url: string; alt: string }[]>([])
   const [pickerBusy, setPickerBusy] = useState<'' | 'load' | 'save'>('')
   const [pickerError, setPickerError] = useState('')
@@ -182,6 +208,11 @@ export function Workspace({
     } catch {
       // The block list is optional; searching still works without it.
     }
+  }
+
+  async function openViewer(block: Block) {
+    setViewer(block)
+    setViewerOpen(true)
   }
 
   const isBlocked = (block: Block) => {
@@ -665,11 +696,16 @@ export function Workspace({
     )
   }
 
+  const kindNow = search?.fields.kind ?? 'web'
   const visible = sortBlocks(search?.blocks ?? [], sort)
+  // A gallery scrolls, so it shows every result at once.
+  const gallery = kindNow !== 'web'
   // A photo makes a block taller, so show one fewer block on a page.
-  const perPage = visible.some((block) => block.image)
-    ? Math.max(1, pageSize - 1)
-    : pageSize
+  const perPage = gallery
+    ? Math.max(1, visible.length)
+    : visible.some((block) => block.image)
+      ? Math.max(1, pageSize - 1)
+      : pageSize
   const pages = Math.max(1, Math.ceil(visible.length / perPage))
   const current = Math.min(page, pages)
   const shown = visible.slice((current - 1) * perPage, current * perPage)
@@ -720,17 +756,17 @@ export function Workspace({
               <span>Find</span>
               <select
                 value={fields.kind ?? 'web'}
-                onChange={(event) =>
-                  setFields((current) => ({
-                    ...current,
-                    kind: event.target.value as SearchKind,
-                  }))
-                }
-              >
+                                  onChange={(event) =>
+                    setFields((current) => ({
+                      ...current,
+                      kind: event.target.value as SearchKind,
+                    }))
+                  }
+                >
                 <option value="web">Web pages</option>
-                <option value="images">Images</option>
-                <option value="videos">Videos</option>
-                <option value="maps">Maps</option>
+                {session.allowed.images && <option value="images">Images</option>}
+                {session.allowed.videos && <option value="videos">Videos</option>}
+                {session.allowed.maps && <option value="maps">Maps</option>}
               </select>
             </label>
           </div>
@@ -1011,7 +1047,7 @@ export function Workspace({
             </div>
           </div>
 
-          {visible.length > perPage && (
+          {!gallery && visible.length > perPage && (
             <div className="pager">
               <button
                 type="button"
@@ -1047,6 +1083,91 @@ export function Workspace({
               <h3>No blocks.</h3>
               <p>Try wider fields or fewer keywords.</p>
             </div>
+          ) : gallery ? (
+            <ul className="media-grid">
+              {shown.map((block) => (
+                <li key={block.id} className="media-card">
+                  <button
+                    type="button"
+                    className="media-thumb"
+                    onClick={() => void openViewer(block)}
+                    aria-label={`Open ${block.heading}`}
+                  >
+                    {block.image ? (
+                      <img src={`/api/images/${block.image.id}`} alt={block.heading} />
+                    ) : kindNow === 'videos' && archiveThumbOf(block.url) ? (
+                      <img
+                        src={archiveThumbOf(block.url)}
+                        alt={block.heading}
+                        onError={(event) => {
+                          event.currentTarget.style.visibility = 'hidden'
+                        }}
+                      />
+                    ) : kindNow === 'maps' && mapEmbedOf(block.url) ? (
+                      <iframe
+                        className="media-map"
+                        src={mapEmbedOf(block.url)}
+                        title={block.heading}
+                        loading="lazy"
+                        aria-hidden="true"
+                        tabIndex={-1}
+                      />
+                    ) : (
+                      <span className="media-placeholder">
+                        {search.fields.kind === 'videos'
+                          ? '▶'
+                          : search.fields.kind === 'maps'
+                            ? '⌖'
+                            : '✳'}
+                      </span>
+                    )}
+                    {search.fields.kind === 'videos' && (
+                      <span className="play-badge">▶ Play</span>
+                    )}
+                  </button>
+                  <div className="media-body">
+                    <a
+                      className="media-title"
+                      href={block.url}
+                      target="_blank"
+                      rel="noreferrer noopener"
+                    >
+                      {block.heading}
+                    </a>
+                    <p className="media-source">{block.sourceName}</p>
+                    <p className="media-caption">{block.items[0]?.snippet}</p>
+                    <div className="media-foot">
+                      <div className="stars" role="group" aria-label="Relevance">
+                        {[1, 2, 3, 4, 5].map((value) => (
+                          <button
+                            key={value}
+                            type="button"
+                            className={value <= block.stars ? 'star on' : 'star'}
+                            aria-label={`${value} ${value === 1 ? 'star' : 'stars'}`}
+                            aria-pressed={value <= block.stars}
+                            onClick={() =>
+                              void patchBlock(block.id, {
+                                stars: block.stars === value ? value - 1 : value,
+                              })
+                            }
+                          >
+                            ★
+                          </button>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        className="link tiny"
+                        aria-pressed={isBlocked(block)}
+                        onClick={() => void toggleSite(block)}
+                      >
+                        {isBlocked(block) ? 'Unblock' : 'Block site'}
+                      </button>
+                    </div>
+                  </div>
+                </li>
+              ))}
+            </ul>
           ) : (
             <ul className="block-list">
               {shown.map((block) => (
@@ -1334,6 +1455,60 @@ export function Workspace({
           )}
         </section>
       </div>
+
+      {viewerOpen && viewer && (
+        <div className="sheet" role="dialog" aria-modal="true" aria-label={viewer.heading}>
+          <div className="sheet-card viewer-card">
+            <div className="settings-head">
+              <h2>{viewer.heading}</h2>
+              <button
+                type="button"
+                className="quiet"
+                onClick={() => setViewerOpen(false)}
+              >
+                Close
+              </button>
+            </div>
+            <p className="hint">
+              {viewer.sourceName} ·{" "}
+              <a href={viewer.url} target="_blank" rel="noreferrer noopener">
+                Open the source page
+              </a>
+            </p>
+            {kindNow === 'videos' ? (
+              archiveEmbedOf(viewer.url) ? (
+                <iframe
+                  className="viewer-frame"
+                  src={archiveEmbedOf(viewer.url)}
+                  title={viewer.heading}
+                  allowFullScreen
+                />
+              ) : (
+                <p className="hint">This film cannot play here. Use the source page.</p>
+              )
+            ) : kindNow === 'maps' ? (
+              mapEmbedOf(viewer.url) ? (
+                <iframe
+                  className="viewer-frame"
+                  src={mapEmbedOf(viewer.url)}
+                  title={viewer.heading}
+                />
+              ) : (
+                <p className="hint">This place has no map here. Use the source page.</p>
+              )
+            ) : viewer.image ? (
+              <img
+                className="viewer-image"
+                src={`/api/images/${viewer.image.id}`}
+                alt={viewer.heading}
+              />
+            ) : (
+              <p className="hint">This result has no photo.</p>
+            )}
+            <p className="media-caption">{viewer.items[0]?.snippet}</p>
+          </div>
+        </div>
+      )}
 
       {guideOpen && (
         <div className="sheet" role="dialog" aria-modal="true" aria-label="Build a guide">

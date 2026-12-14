@@ -81,6 +81,12 @@ const schema = [
     created_at INTEGER NOT NULL
   )`,
   `CREATE UNIQUE INDEX IF NOT EXISTS filters_unique ON filters(owner_sub, kind, value)`,
+  `CREATE TABLE IF NOT EXISTS prefs (
+    owner_sub TEXT NOT NULL,
+    key TEXT NOT NULL,
+    value TEXT NOT NULL,
+    PRIMARY KEY (owner_sub, key)
+  )`,
   `CREATE TABLE IF NOT EXISTS settings_locks (
     owner_sub TEXT PRIMARY KEY,
     hash TEXT NOT NULL,

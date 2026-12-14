@@ -121,6 +121,20 @@ the PIN is entered. The unlock lasts for that browser tab. A new account sets
 its own PIN under **Settings lock**. A forgotten PIN can only be removed in the
 database; the app cannot recover it.
 
+## Image, video and map searches
+
+An image, video or map search shows a gallery. Each card has the picture, the
+title and the source under it. Press a card to open it bigger. A film plays in
+a player. A place opens a bigger map. Press **Block site** under a card to leave
+that site out of new searches.
+
+Photos come from Openverse. When Openverse is busy, the search uses Wikimedia
+Commons instead. Films come from the Internet Archive. Places come from
+OpenStreetMap.
+
+**Settings → Searches you allow** turns image, video or map search off for the
+account. A turned-off search leaves the Find list and is refused by the server.
+
 ## Photos in a block
 
 Each block can hold one photo from its source page. Press **Add photo** under

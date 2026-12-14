@@ -123,6 +123,25 @@ async function loadFilters(db: D1Database, owner: string): Promise<Filters> {
   }
 }
 
+/** Which extra searches the account allows. Everything is on by default. */
+async function readAllowed(
+  db: D1Database,
+  owner: string,
+): Promise<Session['allowed']> {
+  const rows = await db
+    .prepare('SELECT key, value FROM prefs WHERE owner_sub = ?')
+    .bind(owner)
+    .all<{ key: string; value: string }>()
+  const off = new Set(
+    rows.results.filter((row) => row.value === 'off').map((row) => row.key),
+  )
+  return {
+    images: !off.has('images'),
+    videos: !off.has('videos'),
+    maps: !off.has('maps'),
+  }
+}
+
 const readPin = (db: D1Database, owner: string) =>
   db
     .prepare('SELECT hash, salt FROM settings_locks WHERE owner_sub = ?')
@@ -504,9 +523,11 @@ export function createApp(
     const user = await authenticate(c.req.raw, c.env)
     const keyed = requestEnv(c.req.raw, c.env, user)
     let settingsLocked = false
+    let allowed: Session['allowed'] = { images: true, videos: true, maps: true }
     if (user && c.env.DB) {
       try {
         settingsLocked = Boolean(await readPin(c.env.DB, user.sub))
+        allowed = await readAllowed(c.env.DB, user.sub)
       } catch {
         settingsLocked = false
       }
@@ -515,6 +536,7 @@ export function createApp(
       user,
       owner: isOwner(user, c.env),
       settingsLocked,
+      allowed,
       mode: isLocalPreview(c.req.raw, c.env)
         ? 'local'
         : c.env.FREEBUFF_CLIENT_ID && c.env.APP_ORIGIN
@@ -582,6 +604,11 @@ export function createApp(
         400,
       )
     const kind = fields.kind ?? 'web'
+    if (kind !== 'web' && c.env.DB) {
+      const allowed = await readAllowed(c.env.DB, c.get('user').sub)
+      if (!allowed[kind])
+        return c.json({ error: `The ${kind} search is turned off in Settings.` }, 403)
+    }
     const keyed = requestEnv(c.req.raw, c.env, c.get('user'))
     // Photos, films and places come from free sources, so they need no key.
     if (kind === 'web' && !keyed.EXA_API_KEY && ownerGuard(c.env))
@@ -966,6 +993,27 @@ export function createApp(
       .bind(owner, kind, value)
       .run()
     return c.json(await loadFilters(db, owner))
+  })
+
+  app.post('/api/prefs', async (c) => {
+    const body = (await c.req.json().catch(() => null)) as {
+      kind?: unknown
+      allowed?: unknown
+    } | null
+    const kind = ['images', 'videos', 'maps'].includes(String(body?.kind))
+      ? String(body?.kind)
+      : ''
+    if (!kind) return c.json({ error: 'Choose a search to change.' }, 400)
+    const owner = c.get('user').sub
+    const db = c.get('db')
+    await db
+      .prepare(
+        `INSERT INTO prefs (owner_sub, key, value) VALUES (?, ?, ?)
+         ON CONFLICT(owner_sub, key) DO UPDATE SET value = excluded.value`,
+      )
+      .bind(owner, kind, body?.allowed === false ? 'off' : 'on')
+      .run()
+    return c.json(await readAllowed(db, owner))
   })
 
   app.post('/api/settings/pin', async (c) => {

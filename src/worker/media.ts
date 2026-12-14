@@ -72,6 +72,51 @@ export function parseOpenverse(json: Json, limit = 20): MediaItem[] {
   return items
 }
 
+/** Wikimedia Commons: photos with a maker and a licence. */
+export function parseCommons(json: Json, limit = 20): MediaItem[] {
+  const items: MediaItem[] = []
+  for (const raw of rows(record(record(json).query).pages)) {
+    const page = record(raw)
+    const info = rows(page.imageinfo)[0]
+    const meta = record(record(info).extmetadata)
+    const field = (key: string): string =>
+      clean(record(meta[key]).value, 400).replace(/<[^>]*>/g, '')
+    const image = clean(record(info).thumburl, 2000) || clean(record(info).url, 2000)
+    const pageUrl = clean(record(info).descriptionurl, 2000)
+    if (!web(image) || !web(pageUrl)) continue
+    const title =
+      field('ObjectName') || clean(page.title, 300).replace(/^File:/i, '') || 'Photo'
+    const licence = field('LicenseShortName')
+    items.push({
+      title,
+      pageUrl,
+      itemUrl: image,
+      snippet: [field('Artist'), licence ? `Licence ${licence}` : '', 'Wikimedia Commons']
+        .filter(Boolean)
+        .join(' · '),
+      sourceName: 'commons.wikimedia.org',
+      imageUrl: image,
+    })
+    if (items.length >= limit) break
+  }
+  return items
+}
+
+async function searchCommons(query: string, limit: number): Promise<MediaItem[]> {
+  const url = `https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(query)}&gsrlimit=${limit}&prop=imageinfo&iiprop=url|extmetadata&iiurlwidth=1200`
+  return parseCommons(
+    await getJson(
+      url,
+      {
+        accept: 'application/json',
+        'user-agent': 'SearchBlocks/1.0 (student research tool)',
+      },
+      'photo',
+    ),
+    limit,
+  )
+}
+
 /** Internet Archive: films and clips that are free to watch. */
 export function parseArchive(json: Json, limit = 20): MediaItem[] {
   const items: MediaItem[] = []
@@ -140,6 +185,8 @@ async function getJson(url: string, headers: Record<string, string>, name: strin
       response.status === 429
         ? `The ${name} search is busy. Wait a minute and try again.`
         : `The ${name} search failed (${response.status}). Try again.`,
+      502,
+      response.status === 429,
     )
   try {
     return (await response.json()) as Json
@@ -156,10 +203,17 @@ export async function searchMedia(
   const limit = Math.max(1, Math.min(20, count))
   if (kind === 'images') {
     const url = `https://api.openverse.org/v1/images/?q=${encodeURIComponent(query)}&page_size=${limit}&mature=false`
-    return parseOpenverse(
-      await getJson(url, { accept: 'application/json' }, 'photo'),
-      limit,
-    )
+    try {
+      return parseOpenverse(
+        await getJson(url, { accept: 'application/json' }, 'photo'),
+        limit,
+      )
+    } catch (error) {
+      // Openverse allows only 20 requests a minute, so a busy answer falls back.
+      if (error instanceof ProviderError && error.busy)
+        return searchCommons(query, limit)
+      throw error
+    }
   }
   if (kind === 'videos') {
     const search = `${query} AND mediatype:(movies)`

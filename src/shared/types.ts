@@ -5,6 +5,8 @@ export type Session = {
   owner: boolean
   /** True when a PIN protects this account's Settings. */
   settingsLocked: boolean
+  /** Which extra searches this account allows. */
+  allowed: { images: boolean; videos: boolean; maps: boolean }
   database: boolean
   keys: { search: boolean; image: boolean; email: boolean }
 }

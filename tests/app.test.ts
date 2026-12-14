@@ -3,7 +3,12 @@ import { Miniflare } from 'miniflare'
 import { createApp } from '../src/worker/app'
 import { buildQuery } from '../src/worker/research'
 import { imagesFromHtml } from '../src/worker/page'
-import { parseArchive, parseNominatim, parseOpenverse } from '../src/worker/media'
+import {
+  parseArchive,
+  parseCommons,
+  parseNominatim,
+  parseOpenverse,
+} from '../src/worker/media'
 import { emptySearchFields } from '../src/shared/types'
 import { currentUser, isOwner, type Env } from '../src/worker/auth'
 import type { Providers, WebResult } from '../src/worker/providers'
@@ -692,6 +697,58 @@ test('photos, films and places are read from their answers', () => {
   expect(places[0]!.title).toBe('Auckland, New Zealand')
   expect(places[0]!.pageUrl).toContain('mlat=-36.85')
   expect(places[0]!.snippet).toContain('OpenStreetMap')
+})
+
+test('photos fall back to Wikimedia Commons', () => {
+  const photos = parseCommons({
+    query: {
+      pages: [
+        {
+          title: 'File:Tug boat at Lyttelton.jpg',
+          imageinfo: [
+            {
+              thumburl: 'https://upload.wikimedia.org/thumb.jpg',
+              url: 'https://upload.wikimedia.org/full.jpg',
+              descriptionurl: 'https://commons.wikimedia.org/wiki/File:Tug_boat.jpg',
+              extmetadata: {
+                Artist: { value: '<a href="#">Kit</a>' },
+                LicenseShortName: { value: 'CC BY 4.0' },
+                ImageDescription: { value: 'A tug boat.' },
+              },
+            },
+          ],
+        },
+      ],
+    },
+  })
+  expect(photos).toHaveLength(1)
+  expect(photos[0]!.imageUrl).toBe('https://upload.wikimedia.org/thumb.jpg')
+  expect(photos[0]!.pageUrl).toContain('commons.wikimedia.org')
+  expect(photos[0]!.title).toBe('Tug boat at Lyttelton.jpg')
+  expect(photos[0]!.snippet).toContain('Kit')
+  expect(photos[0]!.snippet).toContain('CC BY 4.0')
+})
+
+test('a search turned off in Settings is refused', async () => {
+  expect((await call('/api/session', 'alice')).status).toBe(200)
+  const off = await call('/api/prefs', 'alice', 'POST', { kind: 'images', allowed: false })
+  expect(off.status).toBe(200)
+  expect(((await off.json()) as { images: boolean }).images).toBe(false)
+
+  const session = (await (await call('/api/session', 'alice')).json()) as {
+    allowed: { images: boolean; videos: boolean; maps: boolean }
+  }
+  expect(session.allowed.images).toBe(false)
+  expect(session.allowed.maps).toBe(true)
+
+  const refused = await call('/api/searches', 'alice', 'POST', {
+    fields: { ...fields, kind: 'images' },
+  })
+  expect(refused.status).toBe(403)
+  expect(((await refused.json()) as { error: string }).error).toContain('turned off')
+
+  const on = await call('/api/prefs', 'alice', 'POST', { kind: 'images', allowed: true })
+  expect(((await on.json()) as { images: boolean }).images).toBe(true)
 })
 
 test('blocked sites and words stay out of new searches', async () => {
