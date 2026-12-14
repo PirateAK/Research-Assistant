@@ -1089,7 +1089,7 @@ export function Workspace({
                 <li key={block.id} className="media-card">
                   <button
                     type="button"
-                    className="media-thumb"
+                    className={kindNow === 'maps' ? 'media-thumb map' : 'media-thumb'}
                     onClick={() => void openViewer(block)}
                     aria-label={`Open ${block.heading}`}
                   >

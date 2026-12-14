@@ -771,6 +771,9 @@ button.media-thumb {
   align-items: center;
   justify-content: center;
 }
+button.media-thumb.map {
+  height: 210px;
+}
 button.media-thumb img {
   width: 100%;
   height: 100%;

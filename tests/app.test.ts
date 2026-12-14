@@ -751,6 +751,63 @@ test('a search turned off in Settings is refused', async () => {
   expect(((await on.json()) as { images: boolean }).images).toBe(true)
 })
 
+test('a busy photo search still returns photos from Wikimedia Commons', async () => {
+  const realFetch = globalThis.fetch
+  const asked: string[] = []
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input instanceof Request ? input.url : input)
+    asked.push(url)
+    if (url.includes('api.openverse.org')) return new Response('busy', { status: 429 })
+    if (url.includes('upload.wikimedia.org'))
+      return new Response(
+        Uint8Array.from(
+          atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='),
+          (char) => char.charCodeAt(0),
+        ),
+        { headers: { 'content-type': 'image/png' } },
+      )
+    if (url.includes('commons.wikimedia.org'))
+      return Response.json({
+        query: {
+          pages: [
+            {
+              title: 'File:Tug boat in Lyttelton.jpg',
+              imageinfo: [
+                {
+                  thumburl: 'https://upload.wikimedia.org/thumb.jpg',
+                  url: 'https://upload.wikimedia.org/full.jpg',
+                  descriptionurl:
+                    'https://commons.wikimedia.org/wiki/File:Tug_boat_in_Lyttelton.jpg',
+                  extmetadata: {
+                    Artist: { value: 'Kit' },
+                    LicenseShortName: { value: 'CC BY 4.0' },
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      })
+    return new Response('not found', { status: 404 })
+  }) as typeof fetch
+
+  try {
+    const response = await call('/api/searches', 'alice', 'POST', {
+      fields: { ...fields, kind: 'images', text: 'tug boats' },
+    })
+    expect(response.status).toBe(201)
+    const body = (await response.json()) as {
+      search: { blocks: { sourceName: string; url: string; image: unknown }[] }
+    }
+    expect(asked.some((url) => url.includes('api.openverse.org'))).toBe(true)
+    expect(asked.some((url) => url.includes('commons.wikimedia.org'))).toBe(true)
+    expect(body.search.blocks.length).toBeGreaterThan(0)
+    expect(body.search.blocks[0]!.sourceName).toBe('commons.wikimedia.org')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
 test('blocked sites and words stay out of new searches', async () => {
   webResults = [
     { title: 'Good page', url: 'https://good.example/one', snippet: 'clean text', publishedAt: null },
