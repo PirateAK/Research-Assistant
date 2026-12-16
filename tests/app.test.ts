@@ -9,6 +9,7 @@ import {
 } from '../src/worker/page'
 import { pageSeeds, safeAddress } from '../src/worker/readpage'
 import {
+  oldMapQueries,
   parseArchive,
   parseBooks,
   parseCommons,
@@ -2853,6 +2854,130 @@ test('an old map search shows Sanborn maps with their year', async () => {
       search: { blocks: unknown[] }
     }
     expect(rangedBody.search.blocks).toHaveLength(0)
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+test('old map queries drop map and collection words, then try shorter place words', () => {
+  expect(oldMapQueries('Find historical map collections of Ketchikan, Alaska.')).toEqual([
+    'Ketchikan Alaska',
+  ])
+  expect(oldMapQueries('collections of Ketchikan Alaska')).toEqual(['Ketchikan Alaska'])
+  expect(oldMapQueries('Sanborn fire insurance map of Alexandria, Virginia')).toEqual([
+    'Alexandria Virginia',
+  ])
+  expect(oldMapQueries('digitized historical maps of Ketchikan Alaska')).toEqual([
+    'Ketchikan Alaska',
+  ])
+  expect(oldMapQueries('online archives of Ketchikan Alaska')).toEqual([
+    'online Ketchikan Alaska',
+    'Ketchikan Alaska',
+  ])
+  expect(oldMapQueries('old maps of water quality in Ketchikan Alaska')).toEqual([
+    'water quality in Ketchikan Alaska',
+    'Ketchikan Alaska',
+  ])
+  expect(oldMapQueries('Ketchikan Alaska')).toEqual(['Ketchikan Alaska'])
+})
+
+test('an old map search retries with shorter place words when sources find nothing', async () => {
+  const realFetch = globalThis.fetch
+  const asked: string[] = []
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input instanceof Request ? input.url : input)
+    asked.push(decodeURIComponent(url))
+    if (url.includes('upload.wikimedia.org'))
+      return new Response(
+        Uint8Array.from(
+          atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='),
+          (char) => char.charCodeAt(0),
+        ),
+        { headers: { 'content-type': 'image/png' } },
+      )
+    // The first query still has an extra word, so every source finds nothing.
+    const filler = decodeURIComponent(url).includes('online')
+    if (url.includes('commons.wikimedia.org'))
+      return Response.json({
+        query: {
+          pages: filler
+            ? []
+            : [
+                {
+                  title: 'File:Map of Ketchikan, Alaska, 1910.jpg',
+                  imageinfo: [
+                    {
+                      thumburl: 'https://upload.wikimedia.org/ketchikan-map.jpg',
+                      descriptionurl:
+                        'https://commons.wikimedia.org/wiki/File:Map_of_Ketchikan,_Alaska,_1910.jpg',
+                      extmetadata: {
+                        DateTimeOriginal: { value: '1910-01-01' },
+                      },
+                    },
+                  ],
+                },
+                {
+                  title: 'File:Sanborn Fire Insurance Map from Ketchikan, 1927, Sheet 1.jpg',
+                  imageinfo: [
+                    {
+                      thumburl: 'https://upload.wikimedia.org/ketchikan.jpg',
+                      descriptionurl:
+                        'https://commons.wikimedia.org/wiki/File:Sanborn_Fire_Insurance_Map_from_Ketchikan,_1927,_Sheet_1.jpg',
+                      extmetadata: {
+                        DateTimeOriginal: { value: '1927-01-01' },
+                      },
+                    },
+                  ],
+                },
+              ],
+        },
+      })
+    if (url.includes('advancedsearch.php')) return Response.json({ response: { docs: [] } })
+    if (url.includes('loc.gov')) return Response.json({ results: [] })
+    return new Response('not found', { status: 404 })
+  }) as typeof fetch
+
+  try {
+    const response = await call('/api/searches', 'alice', 'POST', {
+      fields: {
+        ...fields,
+        kind: 'oldmaps',
+        // This sentence keeps an extra word, so the first cleaned query still fails.
+        text: 'online archives of Ketchikan, Alaska',
+        names: '',
+        location: '',
+        from: '',
+        to: '',
+        count: 5,
+      },
+    })
+    expect(response.status).toBe(201)
+    const body = (await response.json()) as {
+      message: string
+      search: { blocks: { heading: string; sourceName: string }[] }
+    }
+    // "archives of" is removed, the extra word fails first, then the place works.
+    expect(asked.some((url) => url.includes('archives of'))).toBe(false)
+    const commonsAsked = asked.filter((url) => url.includes('commons.wikimedia.org'))
+    expect(commonsAsked.some((url) => url.includes('old map online Ketchikan Alaska'))).toBe(true)
+    expect(commonsAsked.some((url) => url.includes('old map Ketchikan Alaska'))).toBe(true)
+    // Sanborn is not forced into the Commons query.
+    expect(commonsAsked.every((url) => !url.includes('sanborn fire insurance map'))).toBe(true)
+    // The Library of Congress uses its general maps collection.
+    const locAsked = asked.filter((url) => url.includes('loc.gov'))
+    expect(locAsked.length).toBeGreaterThan(0)
+    expect(locAsked.every((url) => url.includes('loc.gov/maps/'))).toBe(true)
+    expect(locAsked.every((url) => !url.includes('sanborn-maps'))).toBe(true)
+    // The Internet Archive also searches general maps, not only Sanborn.
+    const archiveAsked = asked.filter((url) => url.includes('advancedsearch.php'))
+    expect(archiveAsked.length).toBeGreaterThan(0)
+    expect(archiveAsked.every((url) => url.includes('description:(map)'))).toBe(true)
+    expect(archiveAsked.every((url) => !url.includes('title:(sanborn)'))).toBe(true)
+    expect(body.search.blocks).toHaveLength(2)
+    const headings = body.search.blocks.map((block) => block.heading)
+    expect(headings.some((heading) => heading.includes('Map of Ketchikan'))).toBe(true)
+    expect(headings.some((heading) => heading.includes('Sanborn'))).toBe(true)
+    expect(body.message).toContain('Found 2 old maps')
   } finally {
     globalThis.fetch = realFetch
   }

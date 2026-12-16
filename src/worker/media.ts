@@ -163,9 +163,141 @@ async function searchCommons(query: string, limit: number): Promise<MediaItem[]>
   )
 }
 
-/** Old maps from Wikimedia Commons, mostly Sanborn plates. */
+/** Remove map words, collection phrases and commands that hide a place name. */
+const OLD_MAP_FILLER: RegExp[] = [
+  /\b(?:historical|historic|old|sanborn|digital|digitized|online)\s+maps?\s+collections?(?:\s+(?:of|about|on|for|in|from))?\b/gi,
+  /\b(?:map|maps)\s+collections?(?:\s+(?:of|about|on|for|in|from))?\b/gi,
+  /\b(?:sanborn\s+)?fire\s+insurance\s+maps?(?:\s+(?:of|about|on|for|in|from))?\b/gi,
+  /\b(?:digital|digitized|online)\s+(?:(?:old|historical|historic|sanborn)\s+)?maps?(?:\s+(?:of|about|on|for|in|from))?\b/gi,
+  /\b(?:historical|historic|old|sanborn)\s+maps?(?:\s+(?:of|about|on|for|in|from))?\b/gi,
+  /\b(?:collections?|sets?)\s+of\s+(?:(?:old|historical|historic|sanborn)\s+)?maps?\b/gi,
+  /\bcollections?\s+of\b/gi,
+  /\barchives?\s+of\b/gi,
+  /\bmaps?\s+(?:of|about|on|for|in|from)\b/gi,
+]
+
+const OLD_MAP_EXTRA_WORDS = new Set([
+  'old',
+  'historical',
+  'historic',
+  'sanborn',
+  'map',
+  'maps',
+  'collection',
+  'collections',
+  'archive',
+  'archives',
+  'digital',
+  'digitized',
+  'online',
+  'resource',
+  'resources',
+  'source',
+  'sources',
+  'information',
+  'document',
+  'documents',
+  'record',
+  'records',
+  'image',
+  'images',
+  'photo',
+  'photos',
+  'picture',
+  'pictures',
+  'library',
+  'libraries',
+  'download',
+  'free',
+  'pdf',
+  'pdfs',
+])
+
+const OLD_MAP_EDGE_WORDS = new Set([
+  'a',
+  'an',
+  'the',
+  'of',
+  'for',
+  'about',
+  'on',
+  'in',
+  'at',
+  'from',
+  'to',
+  'with',
+  'by',
+])
+
+const OLD_MAP_PLACE_PREPOSITIONS = new Set(['of', 'in', 'near', 'around', 'at', 'within', 'for'])
+
+const oldMapWordKey = (word: string): string =>
+  word.toLowerCase().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')
+
+const oldMapText = (raw: string): string =>
+  raw
+    .replace(/["“”]+/g, ' ')
+    .replace(/[,;:!?]+/g, ' ')
+    .replace(/\.(?=\s|$)/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+
+/** Turn a map sentence into the words a source should get. */
+export function cleanOldMapQuery(raw: string): string {
+  let work = oldMapText(raw)
+  let last = ''
+  while (work !== last) {
+    last = work
+    work = work.replace(
+      /^(?:please\s+)?(?:find(?:\s+me)?|search(?:\s+for)?|look(?:\s+(?:for|at))?|show(?:\s+me)?|get(?:\s+me)?|give(?:\s+me)?|i(?:'m|\s+am)?\s+looking\s+for|i\s+need|i\s+want)\s+/i,
+      '',
+    )
+  }
+  for (const pattern of OLD_MAP_FILLER) work = work.replace(pattern, ' ')
+  return work
+    .replace(/\s+/g, ' ')
+    .replace(/^(?:of|for|about|on|in|at|from|to|with|by)\s+/i, '')
+    .replace(/\s+(?:of|for|about|on|in|at|from|to|with|by)$/i, '')
+    .trim()
+}
+
+const trimOldMapEdges = (words: string[]): string[] => {
+  let start = 0
+  let end = words.length
+  while (start < end && OLD_MAP_EDGE_WORDS.has(oldMapWordKey(words[start]!))) start += 1
+  while (end > start && OLD_MAP_EDGE_WORDS.has(oldMapWordKey(words[end - 1]!))) end -= 1
+  return words.slice(start, end)
+}
+
+/** A shorter query with extra map words removed, for a second try. */
+function shortOldMapQuery(query: string): string {
+  const words = trimOldMapEdges(query.split(/\s+/).filter(Boolean))
+  const kept = trimOldMapEdges(
+    words.filter((word) => !OLD_MAP_EXTRA_WORDS.has(oldMapWordKey(word))),
+  )
+  if (kept.length >= 4) {
+    for (let index = kept.length - 2; index >= 1; index -= 1) {
+      if (!OLD_MAP_PLACE_PREPOSITIONS.has(oldMapWordKey(kept[index]!))) continue
+      const tail = trimOldMapEdges(kept.slice(index + 1))
+      if (tail.length && tail.length < kept.length) return tail.join(' ')
+    }
+  }
+  return kept.join(' ')
+}
+
+/** Queries to try for an old map search, longest useful first. */
+export function oldMapQueries(raw: string): string[] {
+  const cleaned = cleanOldMapQuery(raw)
+  const first = cleaned || oldMapText(raw)
+  if (!first) return []
+  const shorter = shortOldMapQuery(cleaned)
+  if (!shorter || shorter.toLowerCase() === first.toLowerCase()) return [first]
+  return [first, shorter]
+}
+
+/** Old maps from Wikimedia Commons. Sanborn maps are a bonus, not a filter. */
 async function searchCommonsMaps(query: string, limit: number): Promise<MediaItem[]> {
-  const search = `sanborn fire insurance map ${query}`
+  const search = `old map ${query}`
   const url = `https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(search)}&gsrlimit=${limit * 2}&prop=imageinfo&iiprop=url|extmetadata&iiurlwidth=1280`
   const items = parseCommons(
     await getJson(
@@ -178,9 +310,7 @@ async function searchCommonsMaps(query: string, limit: number): Promise<MediaIte
     ),
     limit * 2,
   )
-  // Keep the maps of the old kind when the answer has other files in it.
-  const maps = items.filter((item) => /sanborn/i.test(item.title))
-  return (maps.length ? maps : items).map((item) => {
+  return items.map((item) => {
     // The file name names the city, the year and the sheet.
     const name = item.pageUrl.split('/wiki/File:')[1]?.replace(/_/g, ' ') ?? ''
     const title = name || item.title
@@ -217,7 +347,7 @@ async function archiveMapImage(id: string): Promise<string> {
 
 /** Old maps as pictures in the Internet Archive. */
 async function searchArchiveMaps(query: string, limit: number): Promise<MediaItem[]> {
-  const search = `(${query}) AND mediatype:(image) AND (title:(map) OR subject:(map) OR title:(sanborn))`
+  const search = `(${query}) AND mediatype:(image) AND (title:(map) OR subject:(map) OR description:(map))`
   const url = `https://archive.org/advancedsearch.php?q=${encodeURIComponent(search)}&fl[]=identifier&fl[]=title&fl[]=description&fl[]=year&rows=${limit}&page=1&output=json`
   const items = parseArchive(
     await getJson(url, { accept: 'application/json' }, 'old map'),
@@ -237,9 +367,9 @@ async function searchArchiveMaps(query: string, limit: number): Promise<MediaIte
   )
 }
 
-/** Old maps from the Library of Congress. The site sometimes refuses. */
+/** Old maps from the Library of Congress maps collection. The site sometimes refuses. */
 async function searchLocMaps(query: string, limit: number): Promise<MediaItem[]> {
-  const url = `https://www.loc.gov/collections/sanborn-maps/?q=${encodeURIComponent(query)}&fo=json&c=${limit}`
+  const url = `https://www.loc.gov/maps/?q=${encodeURIComponent(query)}&fo=json&c=${limit}&at=results`
   return parseLoc(
     await getJson(
       url,
@@ -295,14 +425,14 @@ const SLOW_TIMEOUT = 3500
 
 const later = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
-/** Old maps from every free source that answers, inside the year range. */
-async function searchOldMaps(
-  query: string,
-  limit: number,
-  years?: YearRange,
-  notes?: MediaSearchNotes,
-): Promise<MediaItem[]> {
-  const each = Math.max(limit, 8)
+type OldMapAttempt = {
+  lists: (MediaItem[] | undefined)[]
+  rawCount: number
+  missing: string[]
+}
+
+/** Ask each free old map source once, with one shared wait limit. */
+async function askOldMapSources(query: string, each: number): Promise<OldMapAttempt> {
   const sources: { name: string; ask: Promise<MediaItem[]> }[] = [
     { name: 'Wikimedia Commons', ask: searchCommonsMaps(query, each) },
     { name: 'the Internet Archive', ask: searchArchiveMaps(query, each) },
@@ -322,13 +452,39 @@ async function searchOldMaps(
   // A source that refuses or is slow must not hold up the quick ones.
   await Promise.race([settled, later(OLD_MAP_WAIT)])
 
-  const ready: MediaItem[][] = []
+  const missing: string[] = []
+  let rawCount = 0
   sources.forEach((source, index) => {
     const items = lists[index]
     if (items === undefined) {
-      notes?.missing.push(source.name)
+      missing.push(source.name)
       return
     }
+    rawCount += items.length
+  })
+  return { lists, rawCount, missing }
+}
+
+/** Old maps from every free source that answers, inside the year range. */
+async function searchOldMaps(
+  query: string,
+  limit: number,
+  years?: YearRange,
+  notes?: MediaSearchNotes,
+): Promise<MediaItem[]> {
+  const each = Math.max(limit, 8)
+  const queries = oldMapQueries(query)
+  const firstQuery = queries[0] ?? query
+  let attempt = await askOldMapSources(firstQuery, each)
+  // Extra words can hide the place from every source. Try the shorter words once.
+  if (queries.length > 1 && attempt.rawCount === 0) {
+    attempt = await askOldMapSources(queries[1]!, each)
+  }
+  for (const name of attempt.missing) notes?.missing.push(name)
+
+  const ready: MediaItem[][] = []
+  attempt.lists.forEach((items) => {
+    if (items === undefined) return
     ready.push(
       items
         .filter((item) => yearIn(item.year, years))
