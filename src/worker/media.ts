@@ -1,5 +1,5 @@
 import { ProviderError } from './providers'
-import type { SearchKind } from '../shared/types'
+import type { MediaKind } from '../shared/types'
 
 /** One photo, film or place that a kind search returns. */
 export type MediaItem = {
@@ -19,6 +19,18 @@ type Json = unknown
 
 const clean = (value: unknown, max = 400): string =>
   typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, max) : ''
+
+/** Take the tags and the letter codes out of a search snippet. */
+const plain = (value: unknown): string =>
+  clean(value, 800)
+    .replace(/<[^>]*>/g, '')
+    .replace(/&quot;/g, '"')
+    .replace(/&#0?39;/g, "'")
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&nbsp;/g, ' ') 
+    .trim()
 
 const text = (value: unknown, max = 400): string => {
   if (Array.isArray(value)) return clean(value.filter((part) => typeof part === 'string').join(' '), max)
@@ -398,6 +410,61 @@ export function parseNominatim(json: Json, limit = 20): MediaItem[] {
   return items
 }
 
+/** Wikipedia: a page for each article the words match. */
+export function parseWiki(json: Json, limit = 10): MediaItem[] {
+  const items: MediaItem[] = []
+  for (const raw of rows(record(record(json).query).search)) {
+    const row = record(raw)
+    const title = clean(row.title, 300)
+    if (!title) continue
+    const page = `https://en.wikipedia.org/wiki/${encodeURIComponent(title.replace(/ /g, '_'))}`
+    items.push({
+      title,
+      pageUrl: page,
+      itemUrl: page,
+      snippet: plain(row.snippet).slice(0, 600) || title,
+      sourceName: 'wikipedia.org',
+    })
+    if (items.length >= limit) break
+  }
+  return items
+}
+
+/** Open Library: a book record with its author, year and page count. */
+export function parseBooks(json: Json, limit = 10): MediaItem[] {
+  const items: MediaItem[] = []
+  for (const raw of rows(record(json).docs)) {
+    const row = record(raw)
+    const key = clean(row.key, 200)
+    const title = clean(row.title, 300)
+    if (!/^\/works\//.test(key) || !title) continue
+    const authors = rows(row.author_name).filter(
+      (name): name is string => typeof name === 'string',
+    )
+    const author = authors.slice(0, 2).map((name) => clean(name, 80)).join(', ')
+    const year = Number(row.first_publish_year)
+    const pages = Number(row.number_of_pages_median)
+    const page = `https://openlibrary.org${key}`
+    items.push({
+      title,
+      pageUrl: page,
+      itemUrl: page,
+      snippet:
+        [
+          author ? `By ${author}` : '',
+          Number.isFinite(year) ? String(year) : '',
+          Number.isFinite(pages) ? `${pages} pages` : '',
+        ]
+          .filter(Boolean)
+          .join(' · ') || 'Book record',
+      sourceName: 'openlibrary.org',
+      ...(Number.isFinite(year) ? { year } : {}),
+    })
+    if (items.length >= limit) break
+  }
+  return items
+}
+
 const TIMEOUT = 9000
 
 async function getJson(
@@ -430,16 +497,55 @@ async function getJson(
   }
 }
 
+/** Talk to Wikipedia search, so a page number picks up where the last one stopped. */
+async function searchWiki(query: string, limit: number, offset: number): Promise<MediaItem[]> {
+  const url = `https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&srlimit=${limit}&sroffset=${offset}&srsearch=${encodeURIComponent(query)}&srprop=snippet`
+  // Wikimedia refuses a request without a name for the tool that asks.
+  return parseWiki(
+    await getJson(
+      url,
+      {
+        accept: 'application/json',
+        'user-agent': 'SearchBlocks/1.0 (student research tool)',
+      },
+      'article',
+    ),
+    limit,
+  )
+}
+
+/** Talk to Open Library, so a page number picks up where the last one stopped. */
+async function searchBooks(query: string, limit: number, offset: number): Promise<MediaItem[]> {
+  const fields = 'key,title,author_name,first_publish_year,number_of_pages_median'
+  const url = `https://openlibrary.org/search.json?q=${encodeURIComponent(query)}&limit=${limit}&offset=${offset}&fields=${fields}`
+  return parseBooks(
+    await getJson(
+      url,
+      {
+        accept: 'application/json',
+        // Open Library asks for a way to make contact.
+        'user-agent': 'SearchBlocks/1.0 (student research tool)',
+      },
+      'book',
+    ),
+    limit,
+  )
+}
+
 export async function searchMedia(
-  kind: Exclude<SearchKind, 'web'>,
+  kind: MediaKind,
   query: string,
   count: number,
   years?: YearRange,
   notes?: MediaSearchNotes,
+  offset = 0,
 ): Promise<MediaItem[]> {
   const limit = Math.max(1, Math.min(20, count))
+  const page = Math.floor(Math.max(0, offset) / limit) + 1
+  if (kind === 'wiki') return searchWiki(query, limit, Math.max(0, offset))
+  if (kind === 'books') return searchBooks(query, limit, Math.max(0, offset))
   if (kind === 'images') {
-    const url = `https://api.openverse.org/v1/images/?q=${encodeURIComponent(query)}&page_size=${limit}&mature=false`
+    const url = `https://api.openverse.org/v1/images/?q=${encodeURIComponent(query)}&page_size=${limit}&page=${page}&mature=false`
     try {
       return parseOpenverse(
         await getJson(url, { accept: 'application/json' }, 'photo'),
@@ -455,12 +561,14 @@ export async function searchMedia(
   if (kind === 'oldmaps') return searchOldMaps(query, limit, years, notes)
   if (kind === 'videos') {
     const search = `${query} AND mediatype:(movies)`
-    const url = `https://archive.org/advancedsearch.php?q=${encodeURIComponent(search)}&fl[]=identifier&fl[]=title&fl[]=description&fl[]=year&rows=${limit}&page=1&output=json`
+    const url = `https://archive.org/advancedsearch.php?q=${encodeURIComponent(search)}&fl[]=identifier&fl[]=title&fl[]=description&fl[]=year&rows=${limit}&page=${page}&output=json`
     return parseArchive(
       await getJson(url, { accept: 'application/json' }, 'film'),
       limit,
     )
   }
+  // A place search has no page two, so a second page finds nothing.
+  if (offset > 0) return []
   const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(query)}&format=jsonv2&limit=${limit}&addressdetails=0`
   return parseNominatim(
     await getJson(

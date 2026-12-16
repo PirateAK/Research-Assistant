@@ -11,6 +11,19 @@ const THEMES: { value: Theme; label: string }[] = [
 
 const EMPTY_FILTERS: Filters = { sites: [], keywords: [] }
 
+/** The name of each extra search in the switch list. */
+const kindName: Record<Exclude<keyof Session['allowed'], 'web'>, string> = {
+  images: 'Image search',
+  videos: 'Video search',
+  maps: 'Map search',
+  oldmaps: 'Historical map search',
+  news: 'News search',
+  papers: 'Research paper search',
+  pdf: 'PDF search',
+  wiki: 'Wikipedia search',
+  books: 'Book search',
+}
+
 export function SettingsPanel({
   session,
   settings,
@@ -139,7 +152,7 @@ export function SettingsPanel({
   }
 
   async function toggleKind(
-    kind: 'images' | 'videos' | 'maps' | 'oldmaps',
+    kind: Exclude<keyof Session['allowed'], 'web'>,
     value: boolean,
   ) {
     setAllowed({ ...allowed, [kind]: value })
@@ -250,6 +263,30 @@ export function SettingsPanel({
             </label>
             <label className="field">
               <span>
+                Refine search key (Tavily) — optional
+                {session.keys.tavily ? ' · server key set' : ''}
+              </span>
+              <input
+                type="password"
+                autoComplete="off"
+                placeholder={
+                  session.keys.tavily
+                    ? 'Server key is already set'
+                    : 'Paste your Tavily key (optional)'
+                }
+                {...field('tavily')}
+              />
+            </label>
+            <p className="hint">
+              Used only by <strong>Refine this search</strong> to find extra blocks from a
+              second source. Make a free key at{" "}
+              <a href="https://www.tavily.com" target="_blank" rel="noreferrer">
+                tavily.com
+              </a>
+              .
+            </p>
+            <label className="field">
+              <span>
                 Image key (Google Vision) — {session.keys.image ? 'server key set' : 'needed for image search'}
               </span>
               <input
@@ -275,7 +312,7 @@ export function SettingsPanel({
             <label className="field">
               <span>Send reports from</span>
               <input
-                placeholder="Search Blocks <onboarding@resend.dev>"
+                placeholder="Research Assistant <onboarding@resend.dev>"
                 {...field('mailFrom')}
               />
             </label>
@@ -401,22 +438,26 @@ export function SettingsPanel({
               stays on.
             </p>
             <div className="switch-list">
-              {(['images', 'videos', 'maps', 'oldmaps'] as const).map((kind) => (
+              {(
+                [
+                  'images',
+                  'videos',
+                  'maps',
+                  'oldmaps',
+                  'news',
+                  'papers',
+                  'pdf',
+                  'wiki',
+                  'books',
+                ] as const
+              ).map((kind) => (
                 <label key={kind} className="inline toggle">
                   <input
                     type="checkbox"
                     checked={allowed[kind]}
                     onChange={(event) => void toggleKind(kind, event.target.checked)}
                   />
-                  <span>
-                    {kind === 'images'
-                      ? 'Image search'
-                      : kind === 'videos'
-                        ? 'Video search'
-                        : kind === 'maps'
-                          ? 'Map search'
-                          : 'Historical map search'}
-                  </span>
+                  <span>{kindName[kind]}</span>
                 </label>
               ))}
             </div>
@@ -521,14 +562,16 @@ export function SettingsPanel({
               <p className="settings-note">
                 {session.mode === 'local'
                   ? 'Local preview on this computer. Nothing is sent to a Freebuff account.'
-                  : `Signed in as ${session.user.name || session.user.email || 'your account'}${
+                  : session.mode === 'guest'
+                    ? 'This browser only. Your work is saved for this browser, not to a Freebuff account. Sign in to use it on other devices.'
+                    : `Signed in as ${session.user.name || session.user.email || 'your account'}${
                       session.user.email && session.user.name ? ` (${session.user.email})` : ''
                     }.`}
               </p>
             ) : (
               <p className="settings-note">
                 {session.mode === 'freebuff'
-                  ? 'Not signed in. Sign in from the workspace to keep searches and reports.'
+                  ? 'Not signed in. Your work is saved in this browser.'
                   : 'This app has no sign-in set up. It runs with the local preview account.'}
               </p>
             )}
@@ -536,6 +579,12 @@ export function SettingsPanel({
               <p className="settings-note">
                 Server keys: {session.owner ? 'used for this account' : 'not used for this account'}
                 {session.user ? ` · account id ${session.user.sub}` : ''}
+              </p>
+            )}
+            {session.mode === 'guest' && (
+              <p className="settings-note">
+                No account is needed. To use this work on another device, use the Invite
+                link on the workspace.
               </p>
             )}
             {session.mode === 'freebuff' && session.user && (
@@ -564,9 +613,9 @@ export function SettingsPanel({
             <h3>Where your data lives</h3>
             <p className="settings-note">
               Searches, blocks, reports and images are saved by this app on the computer that
-              runs it. Only the searches leave the computer: text to Exa, images to Google
-              Vision, and the report to Resend when you send email. You can keep it local at
-              127.0.0.1. Publishing is optional.
+              runs it. Only the searches leave the computer: text to Exa, text to Tavily when
+              you refine a search, images to Google Vision, and the report to Resend when you
+              send email. You can keep it local at 127.0.0.1. Publishing is optional.
             </p>
           </>
         )}

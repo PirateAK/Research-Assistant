@@ -1,10 +1,15 @@
+// Fills for older iPad Safari run before React and the app.
+import './polyfills'
 import { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { Session } from '../shared/types'
 import { Workspace } from './App'
-import { ReportView } from './Report'
+import { Builder } from './builder/Builder'
 import { InviteDialog } from './InviteDialog'
+import { ReportView } from './Report'
 import { SettingsPanel } from './SettingsPanel'
+import { ShareView } from './ShareView'
+import { TemplateEditor, TemplateList } from './templates/Templates'
 import { request } from './api'
 import {
   applyTheme,
@@ -16,6 +21,8 @@ import {
   type Theme,
 } from './settings'
 import './style.css'
+import './builder.css'
+import './print'
 
 function Root() {
   const [session, setSession] = useState<Session | null>(null)
@@ -71,12 +78,36 @@ function Root() {
   const reportId = path.startsWith('/report/')
     ? decodeURIComponent(path.slice('/report/'.length))
     : ''
+  const buildId = path.startsWith('/build/')
+    ? decodeURIComponent(path.slice('/build/'.length))
+    : ''
+  const templateId = path.startsWith('/templates/')
+    ? decodeURIComponent(path.slice('/templates/'.length))
+    : ''
+  const templateList = path === '/templates' || path === '/templates/'
+  const shareToken = path.startsWith('/share/')
+    ? decodeURIComponent(path.slice('/share/'.length))
+    : ''
+
+  // A teacher opens a read-only page with no top bar and no settings.
+  if (shareToken) return <ShareView token={shareToken} />
+
+  const body = buildId ? (
+    <Builder reportId={buildId} />
+  ) : reportId ? (
+    <ReportView reportId={reportId} />
+  ) : templateList ? (
+    <TemplateList />
+  ) : templateId ? (
+    <TemplateEditor templateId={templateId} />
+  ) : null
 
   return (
     <>
       <header className="topbar">
         <a className="wordmark" href="/">
-          Search Blocks
+          <img className="wordmark-mark" src="/icon.png" alt="" width={30} height={30} />
+          Research Assistant
         </a>
         <div className="account">
           {session?.mode === 'local' ? (
@@ -111,8 +142,8 @@ function Root() {
         <main>
           <p className="empty">Loading your workspace…</p>
         </main>
-      ) : reportId ? (
-        <ReportView reportId={reportId} />
+      ) : body ? (
+        body
       ) : (
         <Workspace session={session} settings={settings} />
       )}

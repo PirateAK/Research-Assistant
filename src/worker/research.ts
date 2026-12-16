@@ -1,6 +1,9 @@
-import type { Block, Report, Search, SearchFields, SearchKind } from '../shared/types'
+import type { Block, Report, Search, SearchFields } from '../shared/types'
+import { buildQuery, plainQuery, splitTerms } from '../shared/searchQuery'
 import type { MediaItem } from './media'
 import type { VisionResult, WebResult } from './providers'
+
+export { buildQuery, plainQuery } from '../shared/searchQuery'
 
 export type BlockSeed = {
   sourceName: string
@@ -18,49 +21,61 @@ export type BlockSeed = {
   }[]
 }
 
-function splitTerms(value: string): string[] {
-  return value
-    .split(/[,;\n]/)
-    .map((term) => term.trim())
-    .filter(Boolean)
-    .slice(0, 12)
+/** Trusted sites: government and school pages, and nothing else. */
+export const TRUSTED_DOMAINS = [
+  '*.gov',
+  '*.edu',
+  '*.govt.nz',
+  '*.ac.nz',
+  '*.school.nz',
+  '*.ac.uk',
+  '*.edu.au',
+]
+
+const TRUSTED_SUFFIXES = [
+  '.gov',
+  '.edu',
+  '.govt.nz',
+  '.ac.nz',
+  '.school.nz',
+  '.ac.uk',
+  '.edu.au',
+]
+
+/** True when the page sits on a government or a school site. */
+export function trustedHost(url: string): boolean {
+  const host = sourceOf(url)
+  return TRUSTED_SUFFIXES.some((suffix) => host.endsWith(suffix))
 }
 
-/** Words that turn the text into an image, video or map search. */
-const kindWords: Record<Exclude<SearchKind, 'web'>, string> = {
-  images: 'images of',
-  videos: 'videos of',
-  maps: 'maps of',
-  oldmaps: 'old maps of',
+/** The site a pasted address points to, when the student chose that mode. */
+export function linkHost(fields: SearchFields): string {
+  if (fields.linkMode !== 'site' || !fields.link.trim()) return ''
+  const raw = fields.link.trim()
+  try {
+    return new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `https://${raw}`).hostname
+  } catch {
+    return ''
+  }
 }
 
-export function buildQuery(fields: SearchFields): string {
-  const kind = fields.kind ?? 'web'
-  const text = fields.text.trim()
-  const lead = kind === 'web' || !text ? text : `${kindWords[kind]} ${text}`
-  const parts = [lead, fields.names, fields.location]
-    .map((part) => part.trim())
-    .filter(Boolean)
-  if (fields.documentText)
-    parts.push(`Document: ${fields.documentText.slice(0, 1200)}`)
-  const include = splitTerms(fields.include)
-  if (include.length)
-    parts.push(include.map((term) => (term.includes(' ') ? `"${term}"` : term)).join(' '))
-  const exclude = splitTerms(fields.exclude)
-  if (exclude.length)
-    parts.push(
-      exclude.map((term) => (term.includes(' ') ? `-"${term}"` : `-${term}`)).join(' '),
-    )
-  return parts.join('\n').slice(0, 2000)
+/** The domain rules Exa applies for the chosen website scope. */
+export function siteRules(fields: SearchFields): {
+  includeDomains?: string[]
+  excludeDomains?: string[]
+} {
+  // A pasted address wins: search only that site.
+  const host = linkHost(fields)
+  if (host) return { includeDomains: [host] }
+  if (fields.sites === 'trusted') return { includeDomains: TRUSTED_DOMAINS }
+  if (fields.sites === 'nowiki')
+    return { excludeDomains: ['wikipedia.org', '*.wikipedia.org'] }
+  return {}
 }
 
-/** The search words only, with no words for a kind. */
-export function plainQuery(fields: SearchFields): string {
-  return [fields.text, fields.names, fields.location]
-    .map((part) => part.trim())
-    .filter(Boolean)
-    .join(' ')
-    .slice(0, 500)
+/** The match type Exa applies: the meaning, or the exact words. */
+export function matchMode(fields: SearchFields): 'neural' | 'keyword' {
+  return fields.match === 'words' ? 'keyword' : 'neural'
 }
 
 /** Apply the include and ignore words to photo, film and place blocks. */
@@ -224,9 +239,9 @@ const escapeHtml = (value: string): string =>
 export function inviteHtml(origin: string): string {
   const link = escapeHtml(origin)
   return `<!doctype html><html><body style="font-family:system-ui,sans-serif;color:#222;max-width:560px;margin:0 auto;padding:24px">
-    <h1 style="font-size:22px;margin:0 0 12px">Search Blocks</h1>
+    <h1 style="font-size:22px;margin:0 0 12px">Research Assistant</h1>
     <p style="font-size:15px;line-height:1.5">Search the web, collect the useful sources into blocks, rate them, and make a PDF of your research notes.</p>
-    <p style="margin:20px 0"><a href="${link}" style="background:#245c46;color:#fff;padding:10px 16px;border-radius:8px;text-decoration:none">Open Search Blocks</a></p>
+    <p style="margin:20px 0"><a href="${link}" style="background:#245c46;color:#fff;padding:10px 16px;border-radius:8px;text-decoration:none">Open Research Assistant</a></p>
     <p style="font-size:13px;color:#777">${link}</p>
   </body></html>`
 }

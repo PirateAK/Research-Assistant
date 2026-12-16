@@ -55,6 +55,31 @@ const schema = [
     created_at INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS reports_owner ON reports(owner_sub, created_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS templates (
+    id TEXT PRIMARY KEY,
+    owner_sub TEXT NOT NULL,
+    name TEXT NOT NULL,
+    purpose TEXT NOT NULL DEFAULT '',
+    style TEXT NOT NULL DEFAULT 'plain',
+    spec TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS templates_owner ON templates(owner_sub, updated_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS report_versions (
+    id TEXT PRIMARY KEY,
+    report_id TEXT NOT NULL,
+    owner_sub TEXT NOT NULL,
+    document TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS versions_report ON report_versions(report_id, created_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS report_shares (
+    token TEXT PRIMARY KEY,
+    report_id TEXT NOT NULL,
+    owner_sub TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  )`,
   `CREATE TABLE IF NOT EXISTS uploads (
     id TEXT PRIMARY KEY,
     owner_sub TEXT NOT NULL,
@@ -96,7 +121,12 @@ const schema = [
 ]
 
 // Tables made before a column existed need the column added once.
-const migrations = [`ALTER TABLE blocks ADD COLUMN image_id TEXT`]
+const migrations = [
+  `ALTER TABLE blocks ADD COLUMN image_id TEXT`,
+  `ALTER TABLE reports ADD COLUMN template_id TEXT`,
+  `ALTER TABLE reports ADD COLUMN document TEXT`,
+  `ALTER TABLE reports ADD COLUMN updated_at INTEGER`,
+]
 
 const ready = new WeakMap<D1Database, Promise<void>>()
 export function ensureSchema(db: D1Database): Promise<void> {
@@ -163,7 +193,21 @@ export type ReportRow = {
   owner_sub: string
   name: string
   snapshot: string
+  template_id?: string | null
+  document?: string | null
   created_at: number
+  updated_at?: number | null
+}
+
+export type TemplateRow = {
+  id: string
+  owner_sub: string
+  name: string
+  purpose: string
+  style: string
+  spec: string
+  created_at: number
+  updated_at: number
 }
 
 export type SummaryRow = {

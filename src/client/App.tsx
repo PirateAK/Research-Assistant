@@ -9,19 +9,27 @@ import type {
   Session,
 } from '../shared/types'
 import { emptySearchFields } from '../shared/types'
+import { buildFieldsFromText } from '../shared/searchBuilder'
+import { buildQuery, plainQuery } from '../shared/searchQuery'
 import { jsonPatch, jsonPost, jsonPut, request } from './api'
 import { readDocument, readImage, type UploadedImage } from './extract'
+import { WriteTab } from './WriteTab'
 import type { Settings } from './settings'
 
 type Sort = 'stars' | 'newest' | 'unrated'
 
 const kindHint: Record<SearchKind, string> = {
   web: '',
-  images: 'Finds openly licensed photos. Each photo becomes a block.',
+  images: 'Finds openly licensed photos by the words you type. Each photo becomes a block.',
   videos: 'Finds free films from the Internet Archive.',
   maps: 'Finds places on OpenStreetMap.',
   oldmaps:
     'Finds old maps, mostly Sanborn fire insurance maps, from Wikimedia Commons.',
+  news: 'Finds recent news stories. The dates work here.',
+  papers: 'Finds research papers and journal articles.',
+  pdf: 'Finds PDF documents: handouts, reports and data sheets.',
+  wiki: 'Finds Wikipedia articles. A quick start for a school topic.',
+  books: 'Finds book records on Open Library: author, year and pages.',
 }
 
 const kindLabel: Record<SearchKind, string> = {
@@ -30,7 +38,37 @@ const kindLabel: Record<SearchKind, string> = {
   videos: 'videos',
   maps: 'maps',
   oldmaps: 'old maps',
+  news: 'news',
+  papers: 'papers',
+  pdf: 'PDF files',
+  wiki: 'Wikipedia',
+  books: 'books',
 }
+
+/** Kinds that the Exa service answers: the ones with the refine controls. */
+const exaKinds: SearchKind[] = ['web', 'news', 'papers', 'pdf']
+
+const isoDay = (date: Date) => date.toISOString().slice(0, 10)
+
+/** Today, and the same day one year ago, as the date fields write them. */
+const pastYearRange = () => {
+  const to = new Date()
+  const from = new Date()
+  from.setFullYear(from.getFullYear() - 1)
+  return { from: isoDay(from), to: isoDay(to) }
+}
+
+/** Kinds that can bring ten more blocks into the same search. */
+const moreKinds: SearchKind[] = [
+  'web',
+  'news',
+  'papers',
+  'pdf',
+  'images',
+  'videos',
+  'wiki',
+  'books',
+]
 
 /** Pick a page size that fits the window, so the list needs no scroll. */
 const pageSizeFor = (width: number, height: number) =>
@@ -149,6 +187,17 @@ const shortDate = (value: number | null) =>
         day: 'numeric',
       })
 
+/** A map or photo search can name only a place, with no search text. */
+const placeSearch = (fields: SearchFields): boolean =>
+  (fields.kind === 'maps' || fields.kind === 'oldmaps' || fields.kind === 'images') &&
+  Boolean(fields.location.trim())
+
+/** True when the search button can run with these fields. */
+const searchReady = (fields: SearchFields): boolean =>
+  Boolean(fields.text.trim()) ||
+  placeSearch(fields) ||
+  (fields.linkMode === 'page' && Boolean(fields.link.trim()))
+
 export function Workspace({
   session,
   settings,
@@ -163,20 +212,27 @@ export function Workspace({
   const [reports, setReports] = useState<ReportSummary[]>([])
   const [search, setSearch] = useState<Search | null>(null)
   const [fields, setFields] = useState<SearchFields>({ ...emptySearchFields })
+  const [buildText, setBuildText] = useState('')
+  const [buildNote, setBuildNote] = useState('')
   const [sort, setSort] = useState<Sort>('stars')
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(() =>
     pageSizeFor(window.innerWidth, window.innerHeight),
   )
   const [moreFields, setMoreFields] = useState(false)
-  const [view, setView] = useState<'search' | 'blocks'>('search')
+  const [view, setView] = useState<'search' | 'blocks' | 'write'>(() =>
+    new URLSearchParams(window.location.search).get('view') === 'write'
+      ? 'write'
+      : 'search',
+  )
   const [reportsOpen, setReportsOpen] = useState(false)
   const [guideOpen, setGuideOpen] = useState(false)
   const [confirmSearch, setConfirmSearch] = useState(false)
   const [confirmReport, setConfirmReport] = useState('')
   const [guideName, setGuideName] = useState('')
   const [guideIds, setGuideIds] = useState<string[]>([])
-  const [busy, setBusy] = useState<'' | 'search' | 'image' | 'report'>('')
+  const [guideAll, setGuideAll] = useState(false)
+  const [busy, setBusy] = useState<'' | 'search' | 'image' | 'report' | 'more' | 'refine'>('')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [undo, setUndo] = useState<Block | null>(null)
@@ -262,8 +318,10 @@ export function Workspace({
     try {
       const result = await request<{ reports: ReportSummary[] }>('/api/reports')
       setReports(result.reports)
+      return result.reports
     } catch {
       // The report list is a convenience; the workspace still works without it.
+      return [] as ReportSummary[]
     }
   }
 
@@ -286,6 +344,8 @@ export function Workspace({
       const result = await request<{ search: Search }>(`/api/searches/${id}`)
       setSearch(result.search)
       setFields({ ...emptySearchFields, ...result.search.fields })
+      setBuildText('')
+      setBuildNote('')
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not open that search.')
     }
@@ -298,9 +358,11 @@ export function Workspace({
   useEffect(() => {
     if (!enabled) return
     void (async () => {
-      void loadReports()
+      const reportList = loadReports()
       void loadBlocked()
       const searches = await loadList()
+      await reportList
+      // A new workspace opens at the search, the gathering tool.
       if (searches[0]) await loadSearch(searches[0].id)
     })()
     return () => {
@@ -341,16 +403,56 @@ export function Workspace({
     setSearch(null)
     setView('search')
     setFields({ ...emptySearchFields })
+    setBuildText('')
+    setBuildNote('')
     setImage(null)
     setNotice('')
     setError('')
   }
 
+  function fillFromBuildText() {
+    const raw = buildText.trim()
+    if (!raw) return
+    const result = buildFieldsFromText(raw, { allowed: session.allowed })
+    setFields((current) => ({ ...current, ...result.fields }))
+    if (
+      result.fields.include ||
+      result.fields.exclude ||
+      result.fields.names ||
+      result.fields.location ||
+      result.fields.from ||
+      result.fields.to ||
+      result.fields.link
+    )
+      setMoreFields(true)
+    setError('')
+    setBuildNote(result.notes.join(' ') || 'Fields filled. Edit any field before searching.')
+  }
+
+  /** A full date and a bare year do not mix, so keep only the part that fits. */
+  function changeKind(kind: SearchKind) {
+    return (current: SearchFields): SearchFields => {
+      if (kind === 'oldmaps')
+        return {
+          ...current,
+          kind,
+          from: /^\d{4}-\d{2}-\d{2}$/.test(current.from) ? current.from.slice(0, 4) : current.from,
+          to: /^\d{4}-\d{2}-\d{2}$/.test(current.to) ? current.to.slice(0, 4) : current.to,
+        }
+      return {
+        ...current,
+        kind,
+        from: /^\d{4}$/.test(current.from) ? '' : current.from,
+        to: /^\d{4}$/.test(current.to) ? '' : current.to,
+      }
+    }
+  }
+
   async function runSearch(event: React.FormEvent) {
     event.preventDefault()
     if (!enabled || busy) return
-    if (!fields.text.trim()) {
-      setError('Add a search text first.')
+    if (!searchReady(fields)) {
+      setError('Add a search text, a place, or a page address to read.')
       return
     }
     setBusy('search')
@@ -367,6 +469,46 @@ export function Workspace({
       await loadList()
     } catch (e) {
       setError(e instanceof Error ? e.message : 'The search failed.')
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function refineSearch() {
+    if (!search || busy) return
+    setBusy('refine')
+    setError('')
+    setNotice('')
+    try {
+      const result = await request<{ search: Search; message: string }>(
+        `/api/searches/${search.id}/refine`,
+        { method: 'POST' },
+      )
+      setSearch(result.search)
+      setNotice(result.message)
+      await loadList()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not refine this search.')
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function loadMore() {
+    if (!search || busy) return
+    setBusy('more')
+    setError('')
+    setNotice('')
+    try {
+      const result = await request<{ search: Search; message: string }>(
+        `/api/searches/${search.id}/more`,
+        jsonPost({ count: 10 }),
+      )
+      setSearch(result.search)
+      setNotice(result.message)
+      await loadList()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not fetch more results.')
     } finally {
       setBusy('')
     }
@@ -664,6 +806,7 @@ export function Workspace({
     setError('')
     setGuideName('')
     setGuideIds(search ? [search.id] : [])
+    setGuideAll(false)
     setGuideOpen(true)
   }
 
@@ -674,7 +817,7 @@ export function Workspace({
     try {
       const result = await request<{ report: { id: string } }>(
         '/api/reports',
-        jsonPost({ searchIds: guideIds, name: guideName.trim() }),
+        jsonPost({ searchIds: guideIds, name: guideName.trim(), includeAll: guideAll }),
       )
       window.location.href = `/report/${result.report.id}`
     } catch (e) {
@@ -687,25 +830,28 @@ export function Workspace({
     return (
       <main>
         <div className="intro">
-          <span className="eyebrow">Search Blocks</span>
+          <img className="intro-mark" src="/icon.png" alt="" width={40} height={40} />
+          <span className="eyebrow">Research Assistant</span>
           <h1>
             Rate the web.
             <br />
             Keep the good parts.
           </h1>
-          <p>Sign in to keep your searches and reports.</p>
+          <p>No account is needed. Your work is saved in this browser.</p>
         </div>
-        {session.mode === 'freebuff' ? (
-          <a className="button" href="/auth/freebuff/signin?returnTo=%2F">
-            Sign in with Freebuff
-          </a>
-        ) : (
+        <a className="button" href="/">
+          Open the workspace
+        </a>
+        {session.mode === 'setup' && (
           <p className="notice">This app is still being set up. Please try again later.</p>
         )}
       </main>
     )
   }
 
+  const refine = exaKinds.includes(fields.kind ?? 'web')
+  const yearWindow = pastYearRange()
+  const pastYear = fields.from === yearWindow.from && fields.to === yearWindow.to
   const kindNow = search?.fields.kind ?? 'web'
   const visible = sortBlocks(search?.blocks ?? [], sort)
   // A gallery scrolls, so it shows every result at once.
@@ -719,11 +865,34 @@ export function Workspace({
   const pages = Math.max(1, Math.ceil(visible.length / perPage))
   const current = Math.min(page, pages)
   const shown = visible.slice((current - 1) * perPage, current * perPage)
+  const previewKind = fields.kind ?? 'web'
+  const previewQuery =
+    fields.linkMode === 'page' && fields.link.trim()
+      ? `Read this page: ${fields.link.trim()}`
+      : exaKinds.includes(previewKind)
+        ? buildQuery(fields)
+        : plainQuery(fields)
+  const previewFilters: string[] = []
+  if (previewKind !== 'web') previewFilters.push(`Find: ${kindLabel[previewKind]}`)
+  if (fields.match === 'words') previewFilters.push('Match: exact words')
+  if (fields.sites === 'trusted') previewFilters.push('Sites: trusted only')
+  if (fields.sites === 'nowiki') previewFilters.push('Sites: except Wikipedia')
+  if (fields.linkMode === 'site' && fields.link.trim())
+    previewFilters.push(`Site: ${hostOf(fields.link) || fields.link.trim()}`)
+  if (fields.from || fields.to)
+    previewFilters.push(`Dates: ${fields.from || 'start'} to ${fields.to || 'now'}`)
+  if (fields.documentName) previewFilters.push(`Document: ${fields.documentName}`)
 
   return (
     <main className="app">
       {session.mode === 'local' && (
         <p className="notice">Local preview. Published projects use your Freebuff account.</p>
+      )}
+      {session.mode === 'guest' && (
+        <p className="notice">
+          This browser only: your work is saved here, not to a Freebuff account. No
+          sign-in is needed.
+        </p>
       )}
       {!canSearch && (
         <p className="notice">
@@ -756,8 +925,19 @@ export function Workspace({
         >
           Blocks
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={view === 'write'}
+          onClick={() => setView('write')}
+        >
+          Write
+        </button>
       </div>
 
+      {view === 'write' ? (
+        <WriteTab />
+      ) : (
       <div className={`workspace view-${view}`}>
         <aside className="panel fields-panel">
           <div className="panel-heading">
@@ -769,7 +949,7 @@ export function Workspace({
                                   onChange={(event) =>
                     setFields((current) => ({
                       ...current,
-                      kind: event.target.value as SearchKind,
+                      ...changeKind(event.target.value as SearchKind)(current),
                     }))
                   }
                 >
@@ -780,10 +960,63 @@ export function Workspace({
                 {session.allowed.oldmaps && (
                   <option value="oldmaps">Historical maps</option>
                 )}
+                {session.allowed.news && <option value="news">News</option>}
+                {session.allowed.papers && <option value="papers">Research papers</option>}
+                {session.allowed.pdf && <option value="pdf">PDF files</option>}
+                {session.allowed.wiki && <option value="wiki">Wikipedia</option>}
+                {session.allowed.books && <option value="books">Books</option>}
               </select>
             </label>
           </div>
           <form onSubmit={runSearch} className="fields">
+            <div className="search-helper">
+              <label className="field">
+                <span>Build search from a sentence</span>
+                <textarea
+                  rows={2}
+                  maxLength={600}
+                  value={buildText}
+                  disabled={!enabled || busy !== ''}
+                  onChange={(event) => {
+                    setBuildText(event.target.value)
+                    setBuildNote('')
+                  }}
+                  placeholder="Example: news about harbour water quality, not boats, since 2024, only .gov"
+                />
+              </label>
+              <div className="build-row">
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={!enabled || busy !== '' || !buildText.trim()}
+                  onClick={fillFromBuildText}
+                >
+                  Build search
+                </button>
+                <span className="hint">Fills fields. Edit before searching.</span>
+              </div>
+              <p className="hint">
+                Patterns: "exact phrase", include: word, not word, since/before 2024,
+                in 2024, past year, only .gov, no wikipedia, news, paper, PDF, maps, old
+                maps, exact words, name:, location:, or a web address.
+              </p>
+              {buildNote && (
+                <p className="hint build-note" role="status">
+                  {buildNote}
+                </p>
+              )}
+            </div>
+            <div className="query-preview" aria-live="polite">
+              <span className="preview-label">Query preview</span>
+              {previewQuery ? (
+                <pre>{previewQuery}</pre>
+              ) : (
+                <p className="hint">Type words or use Build search to see the query.</p>
+              )}
+              {previewFilters.length > 0 && (
+                <p className="hint">{previewFilters.join(' · ')}</p>
+              )}
+            </div>
             <label className="field">
               <span>Text</span>
               <textarea
@@ -797,6 +1030,92 @@ export function Workspace({
                 placeholder="What do you want to find?"
               />
             </label>
+            {refine && (
+              <div className="refine">
+                <div className="row">
+                  <label className="field">
+                    <span>Web address</span>
+                    <input
+                      value={fields.link}
+                      maxLength={500}
+                      disabled={!enabled || busy !== ''}
+                      onChange={(event) =>
+                        setFields((current) => ({ ...current, link: event.target.value }))
+                      }
+                      placeholder="https://example.org/report"
+                    />
+                  </label>
+                  <label className="field">
+                    <span>Use the address to</span>
+                    <select
+                      value={fields.linkMode}
+                      disabled={!enabled || busy !== ''}
+                      onChange={(event) =>
+                        setFields((current) => ({
+                          ...current,
+                          linkMode: event.target.value as SearchFields['linkMode'],
+                        }))
+                      }
+                    >
+                      <option value="off">Nothing (search all sites)</option>
+                      <option value="site">Search only this site</option>
+                      <option value="page">Read this page and its links</option>
+                    </select>
+                  </label>
+                </div>
+                {fields.linkMode === 'page' && (
+                  <p className="hint">
+                    The page and the documents it links to become source blocks. Your words
+                    stay your own.
+                  </p>
+                )}
+                <div className="row">
+                  <label className="field">
+                    <span>Websites</span>
+                    <select
+                      value={fields.sites}
+                      disabled={!enabled || busy !== ''}
+                      onChange={(event) =>
+                        setFields((current) => ({
+                          ...current,
+                          sites: event.target.value as SearchFields['sites'],
+                        }))
+                      }
+                    >
+                      <option value="all">All sites</option>
+                      <option value="trusted">Trusted sites only (.gov, .edu)</option>
+                      <option value="nowiki">All sites except Wikipedia</option>
+                    </select>
+                  </label>
+                  <label className="field">
+                    <span>Match</span>
+                    <select
+                      value={fields.match}
+                      disabled={!enabled || busy !== ''}
+                      onChange={(event) =>
+                        setFields((current) => ({
+                          ...current,
+                          match: event.target.value as SearchFields['match'],
+                        }))
+                      }
+                    >
+                      <option value="meaning">Finds the meaning</option>
+                      <option value="words">Finds the exact words</option>
+                    </select>
+                  </label>
+                </div>
+                <p className="hint">
+                  {fields.match === 'words'
+                    ? 'Uses your exact words.'
+                    : 'Uses the meaning of your words.'}
+                  {fields.sites === 'trusted'
+                    ? ' Results come only from .gov and .edu sites.'
+                    : fields.sites === 'nowiki'
+                      ? ' Wikipedia is left out.'
+                      : ''}
+                </p>
+              </div>
+            )}
             <button
               type="button"
               className="link more-toggle"
@@ -863,13 +1182,17 @@ export function Workspace({
                   min={fields.kind === 'oldmaps' ? 1500 : undefined}
                   max={fields.kind === 'oldmaps' ? 2100 : undefined}
                   placeholder={fields.kind === 'oldmaps' ? 'e.g. 1880' : undefined}
-                  value={
-                    fields.kind === 'oldmaps' && !/^\d{4}$/.test(fields.from)
-                      ? ''
-                      : fields.from
-                  }
+                  inputMode={fields.kind === 'oldmaps' ? 'numeric' : undefined}
+                  maxLength={fields.kind === 'oldmaps' ? 4 : undefined}
+                  value={fields.from}
                   onChange={(event) =>
-                    setFields((current) => ({ ...current, from: event.target.value }))
+                    setFields((current) => ({
+                      ...current,
+                      from:
+                        current.kind === 'oldmaps'
+                          ? event.target.value.replace(/\D/g, '').slice(0, 4)
+                          : event.target.value,
+                    }))
                   }
                 />
               </label>
@@ -880,13 +1203,17 @@ export function Workspace({
                   min={fields.kind === 'oldmaps' ? 1500 : undefined}
                   max={fields.kind === 'oldmaps' ? 2100 : undefined}
                   placeholder={fields.kind === 'oldmaps' ? 'e.g. 1930' : undefined}
-                  value={
-                    fields.kind === 'oldmaps' && !/^\d{4}$/.test(fields.to)
-                      ? ''
-                      : fields.to
-                  }
+                  inputMode={fields.kind === 'oldmaps' ? 'numeric' : undefined}
+                  maxLength={fields.kind === 'oldmaps' ? 4 : undefined}
+                  value={fields.to}
                   onChange={(event) =>
-                    setFields((current) => ({ ...current, to: event.target.value }))
+                    setFields((current) => ({
+                      ...current,
+                      to:
+                        current.kind === 'oldmaps'
+                          ? event.target.value.replace(/\D/g, '').slice(0, 4)
+                          : event.target.value,
+                    }))
                   }
                 />
               </label>
@@ -909,6 +1236,32 @@ export function Workspace({
                 </select>
               </label>
             </div>
+
+            {refine && (
+              <div className="date-shortcuts">
+                <button
+                  type="button"
+                  className={pastYear ? 'chip on' : 'chip'}
+                  aria-pressed={pastYear}
+                  disabled={!enabled || busy !== ''}
+                  onClick={() =>
+                    setFields((current) => ({ ...current, ...pastYearRange() }))
+                  }
+                >
+                  Past year
+                </button>
+                {(fields.from || fields.to) && (
+                  <button
+                    type="button"
+                    className="link tiny"
+                    onClick={() => setFields((current) => ({ ...current, from: '', to: '' }))}
+                  >
+                    Clear dates
+                  </button>
+                )}
+                {pastYear && <span className="hint">From {yearWindow.from} to {yearWindow.to}</span>}
+              </div>
+            )}
 
             <div className="uploads">
               <label className="file">
@@ -968,7 +1321,9 @@ export function Workspace({
             </div>
 
             <div className="actions">
-              <button disabled={!enabled || busy !== '' || !fields.text.trim()}>
+              <button
+                disabled={!enabled || busy !== '' || !searchReady(fields)}
+              >
                 {busy === 'search'
                   ? 'Searching…'
                   : fields.kind && fields.kind !== 'web'
@@ -1073,6 +1428,31 @@ export function Workspace({
               </button>
             </div>
           </div>
+
+          {search &&
+            search.fields.linkMode !== 'page' &&
+            moreKinds.includes(search.fields.kind ?? 'web') && (
+            <div className="more-bar">
+              {exaKinds.includes(search.fields.kind ?? 'web') && (
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={busy !== ''}
+                  onClick={() => void refineSearch()}
+                >
+                  {busy === 'refine' ? 'Refining…' : 'Refine this search'}
+                </button>
+              )}
+              <button
+                type="button"
+                className="secondary"
+                disabled={busy !== ''}
+                onClick={() => void loadMore()}
+              >
+                {busy === 'more' ? 'Loading…' : 'Show 10 more'}
+              </button>
+            </div>
+          )}
 
           {!gallery && visible.length > perPage && (
             <div className="pager">
@@ -1482,6 +1862,7 @@ export function Workspace({
           )}
         </section>
       </div>
+      )}
 
       {viewerOpen && viewer && (
         <div className="sheet" role="dialog" aria-modal="true" aria-label={viewer.heading}>
@@ -1542,7 +1923,8 @@ export function Workspace({
           <div className="sheet-card">
             <h2>Build a guide</h2>
             <p className="hint">
-              A guide puts the rated blocks from the searches you tick into one PDF.
+              A guide puts the rated blocks from the searches you tick into one PDF. To use
+              every block, even with 0 stars, tick Include all results.
             </p>
             <label className="field">
               <span>Title</span>
@@ -1575,6 +1957,17 @@ export function Workspace({
                 </li>
               ))}
             </ul>
+            <label className="check-toggle">
+              <input
+                type="checkbox"
+                checked={guideAll}
+                onChange={(event) => {
+                  setGuideAll(event.target.checked)
+                  setError('')
+                }}
+              />
+              <span>Include all results (also unrated)</span>
+            </label>
             {error && (
               <p role="alert" className="error">
                 {error}

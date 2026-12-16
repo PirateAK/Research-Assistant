@@ -40,7 +40,7 @@ export function InviteDialog({
       <div className="sheet-card">
         <h2>Send the app to a friend</h2>
         <p className="hint">
-          We email a link to Search Blocks. The other student can open it and use the app too.
+          We email a link to Research Assistant. The other student can open it and use the app too.
         </p>
         {!canEmail && (
           <p className="hint warn">Email needs a Resend key in Settings.</p>

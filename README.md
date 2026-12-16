@@ -1,10 +1,52 @@
-# Search Blocks
+# Research Assistant
 
 Search the web from fields you set, get one block per source, rate each block
-from 0 to 5 stars, delete the weak ones, then build a report sorted by stars
-and save it as a PDF for your research notes. Sharing is the PDF itself: the
-app has no share links. An **Invite** button emails the app link to another
-student.
+from 0 to 5 stars, then write your report in a template of empty fields. The
+student types every sentence. The search gives evidence: a source number, a
+quote, a photo. A report can be saved as a PDF or shared with a read-only link.
+An **Invite** button emails the app link to another student.
+
+## Report templates
+
+**Write** lists your reports. **New report** asks for a name, an optional
+assignment text and a template. The app suggests a template when the assignment
+text names one, for example words such as *hypothesis* or *results*.
+
+Eight templates are built in: Research report, Lab report, Fieldwork report,
+Book report, Case study, Informational report, Analytical report and a Blank
+report. Each field has a hint, a word target and one checklist item. The Lab and
+Fieldwork templates add typed tables.
+
+On the writing screen the page sits between the **Editing tools** panel and the **Search blocks** panel. Editing tools style the chosen field text and the chosen photo: bold, italic, underline, alignment, headings, lists, photo size, photo side, crop, caption and replace. The panel can also import the student's own notes from a PDF, DOCX or TXT file, paste copied notes, and add or replace a photo from the device. The Search blocks panel lists the searches in the report. Pick a search, pick a field, then send a
+block's citation, quote, photo, heading or snippet into that field. Heading and Snippet add the source number too.
+**Send to report** adds a colored source box to the page. Drag the box anywhere
+on the page. It prints with a Source label and a delete X. It does not count as
+your words or as a citation; type `[3]` in your own text to cite the source. **Cite** puts `[3]` in the field you are
+typing in. **Quote** puts the snippet in
+quote marks with the number. **Photo** adds the picture under the field and you
+type the caption. The printed page puts “Figure 1” and “Photo: <source>” around
+your caption. **Check** lists what to look at before you print: empty
+required fields, fields far below their word target, `[n]` numbers with no
+source, photos with no caption, and the total words against the target. Pick a
+line to jump to that field. Empty fields do not print. If another tab or
+device saves newer words, your save stops and asks which copy to keep: **Keep
+my words** or **Use the other copy**. **Read the other copy** shows its text
+before you choose, with a mark on every field that differs between the two copies, and **Copy my words first** keeps a copy of your own words. **More** holds Copy as text, a
+read-only link for a teacher, old copies and the draft-check switch.
+
+The print sets A4 with 16 mm side margins and puts “Page 2 of 4” at the bottom
+of every sheet. The number comes from the app, so the browser's own header and
+footer can stay off in the print window.
+
+On the **Write** tab, press **Notes** on a notes report to write and save your
+own notes with it. They stay out of the PDF.
+
+**Templates** lists the built-ins and your own. A built-in can be copied and
+changed. In the editor you drag the title and name boxes, resize them, and add
+or reorder fields with a type, hint, word target and required mark.
+
+Report text saves to the site, so the same student can open it on another
+device. The search key and image key still stay in this browser only.
 
 ## Live site
 
@@ -52,22 +94,24 @@ status.
 | Key | What it does |
 | --- | --- |
 | Search key | Web search through Exa (`https://api.exa.ai/search`). |
+| Refine key (optional) | Extra results for **Refine this search** through Tavily (`https://api.tavily.com/search`). The free plan needs no card. |
 | Image key | Image search with Cloud Vision Web Detection. Enable the Vision API and billing on the Google Cloud project. 1,000 images a month are free. |
 | Email key | Invite email through Resend. Without a verified sending domain Resend only delivers to your own address. |
-| Send invites from | Optional sender, for example `Search Blocks <reports@yourdomain.com>`. Defaults to Resend's test sender. |
+| Send invites from | Optional sender, for example `Research Assistant <reports@yourdomain.com>`. Defaults to Resend's test sender. |
 
-Server variables with the same job: `EXA_API_KEY`, `GOOGLE_VISION_API_KEY`,
-`RESEND_API_KEY`, `MAIL_FROM`. Without a key, that part of the app shows a
-setup note; nothing is faked.
+Server variables with the same job: `EXA_API_KEY`, `TAVILY_API_KEY`,
+`GOOGLE_VISION_API_KEY`, `RESEND_API_KEY`, `MAIL_FROM`. Without a key, that part
+of the app shows a setup note; nothing is faked.
 
 ## Local use
 
 `bun run dev` runs the app on this computer at `http://127.0.0.1:5173` with a
 local database and a local image store. Searches, blocks, reports and images
 stay in this project folder (`.wrangler/state`). The only web activity is the
-search request to Exa, the image request to Google Vision, and the email to
-Resend when you send one. Publishing is optional; without it there is no
-Freebuff sign-in and the local preview account is used.
+search request to Exa, the refine request to Tavily when you use **Refine this
+search**, the image request to Google Vision, and the email to Resend when you
+send one. Publishing is optional; without it there is no Freebuff sign-in and
+the local preview account is used.
 
 ## How it works
 
@@ -76,7 +120,7 @@ Freebuff sign-in and the local preview account is used.
 - `src/client/InviteDialog.tsx` — email the app link to another student.
 - `src/client/extract.ts` — text from PDF, DOCX and TXT files in the browser.
 - `src/worker/app.ts` — the private API, ownership checks and validation.
-- `src/worker/providers.ts` — Exa, Google Vision and Resend calls.
+- `src/worker/providers.ts` — Exa, Tavily, Google Vision and Resend calls.
 - `src/worker/research.ts` — query building, include/ignore filters, report.
 - `src/worker/db.ts` — D1 schema and row mapping.
 
@@ -85,6 +129,11 @@ go to Exa (`startPublishedDate` / `endPublishedDate`). Include and ignore
 keywords are also checked on the returned title and text. Document text is
 added to the query and the file stays with the search. Each result becomes one
 block: source name, page title, link, snippet, date, stars and a note.
+
+**Refine this search** sends the same fields, dates, site rules, keywords and
+blocked lists to Tavily. Pages already in the search stay out, and only new
+blocks are added. A clear note shows when the Tavily key is missing or its free
+credits are used up.
 
 Image search sends the file to Cloud Vision Web Detection. Pages that use the
 image become blocks, and exact or similar image matches are grouped by site.

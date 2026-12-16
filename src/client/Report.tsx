@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import type { Block, Report } from '../shared/types'
+import type { Template } from '../shared/templates'
 import { request } from './api'
+import { DocumentView } from './builder/DocumentView'
 
 const starText = (count: number) => `${'★'.repeat(count)}${'☆'.repeat(5 - count)}`
 
@@ -52,6 +54,7 @@ function saveChoice(reportId: string, choice: PrintChoice) {
 
 export function ReportView({ reportId }: { reportId: string }) {
   const [report, setReport] = useState<Report | null>(null)
+  const [template, setTemplate] = useState<Template | null>(null)
   const [error, setError] = useState('')
   const [choice, setChoice] = useState<PrintChoice>(() => loadChoice(reportId))
   const [chooserOpen, setChooserOpen] = useState(false)
@@ -62,7 +65,16 @@ export function ReportView({ reportId }: { reportId: string }) {
     void (async () => {
       try {
         const result = await request<{ report: Report }>(`/api/reports/${reportId}`)
-        if (live) setReport(result.report)
+        if (!live) return
+        setReport(result.report)
+        // A written report needs its template to print its fields.
+        if (result.report.document) {
+          const list = await request<{ templates: Template[] }>('/api/templates')
+          const found = list.templates.find(
+            (entry) => entry.id === result.report.templateId,
+          )
+          if (live && found) setTemplate(found)
+        }
       } catch (e) {
         if (live) setError(e instanceof Error ? e.message : 'Could not open that report.')
       }
@@ -89,6 +101,34 @@ export function ReportView({ reportId }: { reportId: string }) {
     )
 
   if (!report) return <main className="report">Loading the report…</main>
+
+  if (report.document && template) {
+    return (
+      <main className="report">
+        <div className="report-tools no-print">
+          <a href="/">← Back to the workspace</a>
+          <div>
+            <a className="button secondary" href={`/build/${report.id}`}>
+              Change the writing
+            </a>
+            <button type="button" onClick={() => window.print()}>
+              Print / Save as PDF
+            </button>
+          </div>
+        </div>
+        <p className="hint no-print">
+          Choose “Save as PDF” in the print window. Empty fields stay out unless the writer turns
+          on “Show empty fields”.
+        </p>
+        <DocumentView
+          report={report}
+          template={template}
+          doc={report.document}
+          showEmpty={report.document.showEmpty === true}
+        />
+      </main>
+    )
+  }
 
   const heading = report.fields.text || report.name
   const rated = report.blocks.filter((block) => block.stars > 0).length
@@ -161,7 +201,7 @@ export function ReportView({ reportId }: { reportId: string }) {
       </p>
 
       <article id="report-document">
-        <p className="report-kicker">Search Blocks · Research notes</p>
+        <p className="report-kicker">Research Assistant · Research notes</p>
         <h1>{heading}</h1>
         <div className="report-rule" aria-hidden="true" />
         <p className="meta">

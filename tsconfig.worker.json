@@ -4,5 +4,6 @@
     "lib": ["ES2022"],
     "types": ["@cloudflare/workers-types", "bun"]
   },
-  "include": ["src/worker", "src/shared", "tests"]
+  "include": ["src/worker", "src/shared", "tests"],
+  "exclude": ["tests/richText.test.ts", "tests/fakeDom.ts"]
 }

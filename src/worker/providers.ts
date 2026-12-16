@@ -21,11 +21,23 @@ export type EmailMessage = {
   html: string
 }
 
+export const TAVILY_KEY_MESSAGE =
+  'Refine this search needs a free Tavily key. Add it in Settings.'
+
+export type SearchOptions = {
+  count: number
+  from: string
+  to: string
+  category?: string
+  includeDomains?: string[]
+  excludeDomains?: string[]
+  type?: 'neural' | 'keyword'
+}
+
 export type Providers = {
-  search(
-    query: string,
-    options: { count: number; from: string; to: string },
-  ): Promise<WebResult[]>
+  search(query: string, options: SearchOptions): Promise<WebResult[]>
+  /** Optional second source: finds extra pages and respects the same filters. */
+  tavilySearch(query: string, options: SearchOptions): Promise<WebResult[]>
   imageSearch(base64: string): Promise<VisionResult>
   sendEmail(message: EmailMessage): Promise<void>
 }
@@ -65,6 +77,36 @@ function searchError(status: number): string {
   return 'The search service failed. Try again.'
 }
 
+function tavilyError(status: number): string {
+  if (status === 401 || status === 403)
+    return 'The Tavily key was refused. Check the key in Settings.'
+  if (status === 402 || status === 432 || status === 433)
+    return 'The Tavily free credits are used up. Wait for the monthly reset or add another key in Settings.'
+  if (status === 429 || status === 434)
+    return 'Tavily is busy right now. Wait a minute and try again.'
+  if (status === 400 || status === 422)
+    return 'Tavily refused the search. Check the search fields and key.'
+  return 'Tavily could not refine the search. Try again.'
+}
+
+/** Tavily takes plain domains for allow lists and plain domains for block lists. */
+function tavilyDomains(domains: string[] | undefined, mode: 'include' | 'exclude'): string[] {
+  const out = new Set<string>()
+  for (const domain of domains ?? []) {
+    const cleanDomain = domain.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '')
+    if (!cleanDomain) continue
+    if (mode === 'include') {
+      // Suffix rules such as *.gov are kept by the app's own trusted-site filter.
+      if (!cleanDomain.includes('.') || cleanDomain.startsWith('*.')) continue
+      out.add(cleanDomain)
+    } else {
+      const plain = cleanDomain.replace(/^\*\./, '')
+      if (plain.includes('.')) out.add(plain)
+    }
+  }
+  return [...out]
+}
+
 function visionError(status: number): string {
   if (status === 400 || status === 401 || status === 403)
     return 'The Vision key was refused. Check GOOGLE_VISION_API_KEY and that the Vision API is enabled.'
@@ -97,14 +139,29 @@ export function realProviders(env: Env): Providers {
       }
       if (options.from) body.startPublishedDate = isoDate(options.from, 'start')
       if (options.to) body.endPublishedDate = isoDate(options.to, 'end')
-      const response = await fetch('https://api.exa.ai/search', {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'x-api-key': env.EXA_API_KEY,
-        },
-        body: JSON.stringify(body),
-      }).catch(() => null)
+      // News, papers and PDF files have their own shelf at Exa.
+      if (options.category) body.category = options.category
+      // A domain rule is a hard limit, so Exa never returns a page outside it.
+      if (options.includeDomains?.length) body.includeDomains = options.includeDomains
+      if (options.excludeDomains?.length) body.excludeDomains = options.excludeDomains
+      if (options.type) body.type = options.type
+      const key = env.EXA_API_KEY
+      const ask = (payload: Record<string, unknown>) =>
+        fetch('https://api.exa.ai/search', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-api-key': key,
+          },
+          body: JSON.stringify(payload),
+        }).catch(() => null)
+      let response = await ask(body)
+      // A wildcard top level domain may be refused. The app still drops pages
+      // outside the trusted sites, so ask again without the allow list.
+      if (response && response.status === 400 && body.includeDomains) {
+        const { includeDomains: _left, ...wider } = body
+        response = await ask(wider)
+      }
       if (!response) throw new ProviderError('Could not reach the search service.')
       if (!response.ok) throw new ProviderError(searchError(response.status))
       const data = (await response.json().catch(() => null)) as {
@@ -119,6 +176,50 @@ export function realProviders(env: Env): Providers {
             url,
             snippet: clean(entry.text || entry.summary, 1200),
             publishedAt: parseDate(entry.publishedDate),
+          },
+        ]
+      })
+    },
+
+    async tavilySearch(query, options) {
+      if (!env.TAVILY_API_KEY)
+        throw new ProviderError(TAVILY_KEY_MESSAGE, 503)
+      const body: Record<string, unknown> = {
+        query: query.slice(0, 1500),
+        search_depth: 'basic',
+        max_results: Math.min(20, Math.max(1, options.count)),
+        include_published_date: true,
+      }
+      if (options.from) body.start_date = options.from
+      if (options.to) body.end_date = options.to
+      if (options.from || options.to) body.filter_by_published_date = true
+      if (options.category === 'news') body.topic = 'news'
+      const includeDomains = tavilyDomains(options.includeDomains, 'include')
+      if (includeDomains.length) body.include_domains = includeDomains
+      const excludeDomains = tavilyDomains(options.excludeDomains, 'exclude')
+      if (excludeDomains.length) body.exclude_domains = excludeDomains
+      const response = await fetch('https://api.tavily.com/search', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${env.TAVILY_API_KEY}`,
+        },
+        body: JSON.stringify(body),
+      }).catch(() => null)
+      if (!response) throw new ProviderError('Could not reach Tavily. Try again.')
+      if (!response.ok) throw new ProviderError(tavilyError(response.status))
+      const data = (await response.json().catch(() => null)) as {
+        results?: Record<string, unknown>[]
+      } | null
+      return (data?.results ?? []).flatMap((entry) => {
+        const url = typeof entry.url === 'string' ? entry.url : ''
+        if (!/^https?:\/\//.test(url)) return []
+        return [
+          {
+            title: clean(entry.title, 300) || url,
+            url,
+            snippet: clean(entry.content, 1200),
+            publishedAt: parseDate(entry.published_date),
           },
         ]
       })
