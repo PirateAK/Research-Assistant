@@ -995,12 +995,13 @@
 
 /* Write tab */
 .write-tab {
-  max-width: 900px;
-  margin: 0 auto;
-  padding: 18px;
+  width: 100%;
+  margin: 0;
+  padding: 20px 0 24px;
 }
 .write-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
@@ -1013,10 +1014,10 @@
 .write-list {
   list-style: none;
   padding: 0;
-  margin: 12px 0 0;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
+  margin: 16px 0 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr));
+  gap: 12px;
 }
 .write-card {
   background: var(--panel);
