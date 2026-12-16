@@ -111,28 +111,34 @@ const PAGE_MODE_RE =
 const KIND_PATTERNS: [SearchKind, RegExp][] = [
   [
     'pdf',
-    /\b(?:(?:recent|latest)\s+)?(?:pdfs?|pdf\s+(?:files?|documents?))(?:\s+(?:about|on|of))?\b/i,
+    /\b(?:(?:recent|latest)\s+)?(?:pdfs(?:\s+(?:about|on|of))?|pdf\s+(?:files?|documents?)(?:\s+(?:about|on|of))?|pdf\s+(?:about|on|of))\b/i,
   ],
   [
     'papers',
-    /\b(?:(?:recent|latest)\s+)?(?:research\s+papers?|papers?|journal\s+articles?|academic\s+papers?)(?:\s+(?:about|on|of))?\b/i,
+    /\b(?:(?:recent|latest)\s+)?(?:research\s+papers?|academic\s+papers?|journal\s+articles?)(?:\s+(?:about|on|of))?\b|\b(?:(?:recent|latest)\s+)?papers?\s+(?:about|on|of)\b/i,
   ],
   [
     'oldmaps',
-    /\b(?:old|historical|sanborn)\s+maps?(?:\s+(?:about|on|of))?\b/i,
+    /\b(?:old|historical|sanborn)\s+(?:maps(?:\s+(?:about|on|of))?|map\s+(?:about|on|of))\b/i,
   ],
-  ['news', /\b(?:(?:recent|latest)\s+)?news(?:\s+(?:stories|articles?))?(?:\s+(?:about|on|of))?\b/i],
+  [
+    'news',
+    /\b(?:(?:recent|latest)\s+)?news(?:\s+(?:stories|articles?))?\s+(?:about|on|of)\b/i,
+  ],
   [
     'images',
-    /\b(?:(?:recent|latest)\s+)?(?:images?|photos?|pictures?)(?:\s+(?:about|on|of))?\b/i,
+    /\b(?:(?:recent|latest)\s+)?(?:(?:images|photos|pictures)(?:\s+(?:about|on|of))?|(?:image|photo|picture)\s+(?:about|on|of))\b/i,
   ],
-  ['videos', /\b(?:videos?|films?|movies?)(?:\s+(?:about|on|of))?\b/i],
-  ['maps', /\bmaps?(?:\s+(?:about|on|of))?\b/i],
+  [
+    'videos',
+    /\b(?:videos|films|movies)(?:\s+(?:about|on|of))?\b|\b(?:video|film|movie)\s+(?:about|on|of)\b/i,
+  ],
+  ['maps', /\bmaps(?:\s+(?:about|on|of))?\b|\bmap\s+(?:about|on|of)\b/i],
   [
     'wiki',
     /\b(?:wikipedia(?:\s+articles?)?|wiki\s+articles?|encyclopedia\s+articles?)(?:\s+(?:about|on|of))?\b/i,
   ],
-  ['books', /\bbooks?(?:\s+(?:about|on|of))?\b/i],
+  ['books', /\bbooks(?:\s+(?:about|on|of))?\b|\bbook\s+(?:about|on|of)\b/i],
 ]
 
 /** Turn a typed sentence into search fields with simple, visible rules. */

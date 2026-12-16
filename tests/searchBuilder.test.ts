@@ -82,8 +82,36 @@ test('Build search reads date windows and old map years', () => {
     kind: 'maps',
     text: 'Auckland',
   })
+  const mapCollection = buildFieldsFromText(
+    'Find historical map collections of Ketchikan, Alaska.',
+  )
+  expect(mapCollection.fields).toMatchObject({
+    kind: 'web',
+    text: 'historical map collections of Ketchikan Alaska',
+    from: '',
+    to: '',
+  })
+  const oldMapOf = buildFieldsFromText('Find historical maps of Ketchikan, Alaska.')
+  expect(oldMapOf.fields).toMatchObject({
+    kind: 'oldmaps',
+    text: 'Ketchikan Alaska',
+  })
   const bad = buildFieldsFromText('water quality after 2024-13-01')
   expect(bad.fields.from).toBe('')
+})
+
+test('Build search keeps Web when topic words only look like types', () => {
+  for (const [input, text] of [
+    ['Find paper industry water use', 'paper industry water use'],
+    ['Find film industry in Wellington', 'film industry in Wellington'],
+    ['Find image processing methods', 'image processing methods'],
+    ['Find book report tips', 'book report tips'],
+    ['Find historical map collections of Ketchikan, Alaska.', 'historical map collections of Ketchikan Alaska'],
+  ]) {
+    const result = buildFieldsFromText(input)
+    expect(result.fields.kind).toBe('web')
+    expect(result.fields.text).toBe(text)
+  }
 })
 
 test('Build search respects kind switches and Wikipedia exclusion', () => {

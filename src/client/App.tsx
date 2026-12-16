@@ -426,7 +426,14 @@ export function Workspace({
     )
       setMoreFields(true)
     setError('')
-    setBuildNote(result.notes.join(' ') || 'Fields filled. Edit any field before searching.')
+    const kind = result.fields.kind
+    const notes = [
+      kind !== 'web'
+        ? `Find changed to ${kindLabel[kind]}. Change it if you want Web pages.`
+        : '',
+      ...result.notes,
+    ].filter(Boolean)
+    setBuildNote(notes.join(' ') || 'Fields filled. Edit any field before searching.')
   }
 
   /** A full date and a bare year do not mix, so keep only the part that fits. */
@@ -996,9 +1003,10 @@ export function Workspace({
                 <span className="hint">Fills fields. Edit before searching.</span>
               </div>
               <p className="hint">
-                Patterns: "exact phrase", include: word, not word, since/before 2024,
-                in 2024, past year, only .gov, no wikipedia, news, paper, PDF, maps, old
-                maps, exact words, name:, location:, or a web address.
+                Find stays on Web pages unless you type a clear type: news about,
+                research paper, PDFs, photos of, videos of, maps of, old maps of, books
+                about. Filters: "exact phrase", include:, not, since/before 2024, past
+                year, only .gov, no wikipedia, exact words, name:, location:, web address.
               </p>
               {buildNote && (
                 <p className="hint build-note" role="status">
