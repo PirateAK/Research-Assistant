@@ -24,7 +24,7 @@ const kindHint: Record<SearchKind, string> = {
   videos: 'Finds free films from the Internet Archive.',
   maps: 'Finds places on OpenStreetMap.',
   oldmaps:
-    'Finds old maps, mostly Sanborn fire insurance maps, from Wikimedia Commons.',
+    'Finds general old maps from Wikimedia Commons, the Internet Archive and the Library of Congress. Sanborn maps are a bonus.',
   news: 'Finds recent news stories. The dates work here.',
   papers: 'Finds research papers and journal articles.',
   pdf: 'Finds PDF documents: handouts, reports and data sheets.',
