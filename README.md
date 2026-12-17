@@ -192,8 +192,10 @@ Commons, the Internet Archive, and the Library of Congress. The search waits at
 most five seconds, then answers with the sources that replied. A slow source
 gets three and a half seconds. The result message names a source that did not
 answer, and counts the maps that were left out because their picture did not
-load. The search adds `sanborn fire insurance map` to your words, so most
-results are Sanborn fire insurance maps. Each card shows the plate and its year.
+load. The search looks for general old maps. Sanborn fire insurance maps are a
+bonus when they match, but the search does not require them. The app removes
+extra words such as `collections of` and tries a shorter place query when the
+sources find no maps. Each card shows the plate and its year.
 Press a card to read the plate at full size.
 
 To keep one time span, type a year in **From year** and **To year** under
